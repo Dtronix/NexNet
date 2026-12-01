@@ -802,6 +802,7 @@ Build mechanics:
 | NEXNET046 | Warning | A set element or dictionary key compares by reference in an opted-in language |
 | NEXNET047 | Error | Two exports or types (or a generated and a runtime file) would write the same output file (paths compared ignoring case) |
 | NEXNET048 | Error | Invalid `NexusTargetFormatter`: `None` or undefined target, empty formatter name, or a second one for the same (T, language) |
+| NEXNET050 | Error | A nexus interface method or collection is named `Try` or `TryMethods`, which collides with the generated proxy's `Try` accessor and its `TryMethods` struct; the nexus is not generated |
 
 ### JavaScript client (Node 22+, browsers)
 

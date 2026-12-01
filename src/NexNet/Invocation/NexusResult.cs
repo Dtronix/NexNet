@@ -41,6 +41,70 @@ public readonly struct NexusResult<T>
     }
 
     /// <summary>
+    /// Creates a <see cref="NexusResultState.Success"/> result carrying <paramref name="value"/>.
+    /// </summary>
+    /// <param name="value">Value the remote method returned.</param>
+    /// <returns>A result whose <see cref="Value"/> is <paramref name="value"/>.</returns>
+    public static NexusResult<T> Success(T value) => new(value);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.RemoteError"/> result: the remote method threw.
+    /// </summary>
+    /// <param name="exception">The remote failure. Its <see cref="ProxyRemoteInvocationException.RemoteErrorCode"/>,
+    /// <see cref="ProxyRemoteInvocationException.RemoteExceptionType"/> and
+    /// <see cref="ProxyRemoteInvocationException.RemoteMessage"/> are the result's remote details.</param>
+    /// <returns>A result whose <see cref="Error"/> is <paramref name="exception"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="exception"/> is null.</exception>
+    public static NexusResult<T> RemoteError(ProxyRemoteInvocationException exception)
+        => new(NexusResultState.RemoteError, NexusResult.ThrowIfNull(exception), DisconnectReason.None);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.Unauthorized"/> result: the server refused the call.
+    /// </summary>
+    /// <returns>A result without an <see cref="Error"/>.</returns>
+    public static NexusResult<T> Unauthorized() => new(NexusResultState.Unauthorized, null, DisconnectReason.None);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.Canceled"/> result: the call was canceled.
+    /// </summary>
+    /// <returns>A result without an <see cref="Error"/>.</returns>
+    public static NexusResult<T> Canceled() => new(NexusResultState.Canceled, null, DisconnectReason.None);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.Disconnected"/> result: the session ended before the call completed.
+    /// </summary>
+    /// <param name="reason">Why the session ended.</param>
+    /// <param name="exception">The exception of a send that failed because the session closed, or null when the
+    /// session ended while the call was pending.</param>
+    /// <returns>A result whose <see cref="DisconnectReason"/> is <paramref name="reason"/>.</returns>
+    public static NexusResult<T> Disconnected(DisconnectReason reason, Exception? exception = null)
+        => new(NexusResultState.Disconnected, exception, reason);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.NotConnected"/> result: the call was made while not connected.
+    /// </summary>
+    /// <returns>A result without an <see cref="Error"/>.</returns>
+    public static NexusResult<T> NotConnected() => new(NexusResultState.NotConnected, null, DisconnectReason.None);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.TooLarge"/> result: the arguments exceed the peer's maximum message size.
+    /// </summary>
+    /// <param name="exception">The size failure.</param>
+    /// <returns>A result whose <see cref="Error"/> is <paramref name="exception"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="exception"/> is null.</exception>
+    public static NexusResult<T> TooLarge(NexusMessageTooLargeException exception)
+        => new(NexusResultState.TooLarge, NexusResult.ThrowIfNull(exception), DisconnectReason.None);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.LocalFailure"/> result: the call failed locally.
+    /// </summary>
+    /// <param name="exception">The local failure.</param>
+    /// <returns>A result whose <see cref="Error"/> is <paramref name="exception"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="exception"/> is null.</exception>
+    public static NexusResult<T> LocalFailure(Exception exception)
+        => new(NexusResultState.LocalFailure, NexusResult.ThrowIfNull(exception), DisconnectReason.None);
+
+    /// <summary>
     /// Outcome of the call.
     /// </summary>
     public NexusResultState State => _state;
@@ -148,6 +212,69 @@ public readonly struct NexusResult
     }
 
     /// <summary>
+    /// Creates a <see cref="NexusResultState.Success"/> result.
+    /// </summary>
+    /// <returns>A completed result.</returns>
+    public static NexusResult Success() => default;
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.RemoteError"/> result: the remote method threw.
+    /// </summary>
+    /// <param name="exception">The remote failure. Its <see cref="ProxyRemoteInvocationException.RemoteErrorCode"/>,
+    /// <see cref="ProxyRemoteInvocationException.RemoteExceptionType"/> and
+    /// <see cref="ProxyRemoteInvocationException.RemoteMessage"/> are the result's remote details.</param>
+    /// <returns>A result whose <see cref="Error"/> is <paramref name="exception"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="exception"/> is null.</exception>
+    public static NexusResult RemoteError(ProxyRemoteInvocationException exception)
+        => new(NexusResultState.RemoteError, ThrowIfNull(exception), DisconnectReason.None);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.Unauthorized"/> result: the server refused the call.
+    /// </summary>
+    /// <returns>A result without an <see cref="Error"/>.</returns>
+    public static NexusResult Unauthorized() => new(NexusResultState.Unauthorized, null, DisconnectReason.None);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.Canceled"/> result: the call was canceled.
+    /// </summary>
+    /// <returns>A result without an <see cref="Error"/>.</returns>
+    public static NexusResult Canceled() => new(NexusResultState.Canceled, null, DisconnectReason.None);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.Disconnected"/> result: the session ended before the call completed.
+    /// </summary>
+    /// <param name="reason">Why the session ended.</param>
+    /// <param name="exception">The exception of a send that failed because the session closed, or null when the
+    /// session ended while the call was pending.</param>
+    /// <returns>A result whose <see cref="DisconnectReason"/> is <paramref name="reason"/>.</returns>
+    public static NexusResult Disconnected(DisconnectReason reason, Exception? exception = null)
+        => new(NexusResultState.Disconnected, exception, reason);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.NotConnected"/> result: the call was made while not connected.
+    /// </summary>
+    /// <returns>A result without an <see cref="Error"/>.</returns>
+    public static NexusResult NotConnected() => new(NexusResultState.NotConnected, null, DisconnectReason.None);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.TooLarge"/> result: the arguments exceed the peer's maximum message size.
+    /// </summary>
+    /// <param name="exception">The size failure.</param>
+    /// <returns>A result whose <see cref="Error"/> is <paramref name="exception"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="exception"/> is null.</exception>
+    public static NexusResult TooLarge(NexusMessageTooLargeException exception)
+        => new(NexusResultState.TooLarge, ThrowIfNull(exception), DisconnectReason.None);
+
+    /// <summary>
+    /// Creates a <see cref="NexusResultState.LocalFailure"/> result: the call failed locally.
+    /// </summary>
+    /// <param name="exception">The local failure.</param>
+    /// <returns>A result whose <see cref="Error"/> is <paramref name="exception"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="exception"/> is null.</exception>
+    public static NexusResult LocalFailure(Exception exception)
+        => new(NexusResultState.LocalFailure, ThrowIfNull(exception), DisconnectReason.None);
+
+    /// <summary>
     /// Outcome of the call.
     /// </summary>
     public NexusResultState State => _state;
@@ -211,6 +338,10 @@ public readonly struct NexusResult
     [MethodImpl(MethodImplOptions.NoInlining)]
     [StackTraceHidden]
     private void ThrowFailure() => NexusOutcome.Throw(_state, _error);
+
+    internal static TException ThrowIfNull<TException>(TException exception)
+        where TException : Exception
+        => exception ?? throw new ArgumentNullException(nameof(exception));
 }
 
 /// <summary>
@@ -233,6 +364,46 @@ public readonly struct NexusSendResult
         _state = state;
         _disconnectReason = disconnectReason;
     }
+
+    /// <summary>
+    /// Creates a <see cref="NexusSendState.Sent"/> result: the invocation was written to the session.
+    /// </summary>
+    /// <returns>A sent result.</returns>
+    public static NexusSendResult Sent() => default;
+
+    /// <summary>
+    /// Creates a <see cref="NexusSendState.Disconnected"/> result: the session ended before the invocation was sent.
+    /// </summary>
+    /// <param name="reason">Why the session ended.</param>
+    /// <param name="exception">The exception of a send that failed because the session closed, or null when the
+    /// session ended while the invocation waited for credit.</param>
+    /// <returns>A result whose <see cref="DisconnectReason"/> is <paramref name="reason"/>.</returns>
+    public static NexusSendResult Disconnected(DisconnectReason reason, Exception? exception = null)
+        => new(NexusSendState.Disconnected, exception, reason);
+
+    /// <summary>
+    /// Creates a <see cref="NexusSendState.NotConnected"/> result: the call was made while not connected.
+    /// </summary>
+    /// <returns>A result without an <see cref="Error"/>.</returns>
+    public static NexusSendResult NotConnected() => new(NexusSendState.NotConnected, null, DisconnectReason.None);
+
+    /// <summary>
+    /// Creates a <see cref="NexusSendState.TooLarge"/> result: the arguments exceed the peer's maximum message size.
+    /// </summary>
+    /// <param name="exception">The size failure.</param>
+    /// <returns>A result whose <see cref="Error"/> is <paramref name="exception"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="exception"/> is null.</exception>
+    public static NexusSendResult TooLarge(NexusMessageTooLargeException exception)
+        => new(NexusSendState.TooLarge, NexusResult.ThrowIfNull(exception), DisconnectReason.None);
+
+    /// <summary>
+    /// Creates a <see cref="NexusSendState.LocalFailure"/> result: the send failed locally.
+    /// </summary>
+    /// <param name="exception">The local failure.</param>
+    /// <returns>A result whose <see cref="Error"/> is <paramref name="exception"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="exception"/> is null.</exception>
+    public static NexusSendResult LocalFailure(Exception exception)
+        => new(NexusSendState.LocalFailure, NexusResult.ThrowIfNull(exception), DisconnectReason.None);
 
     /// <summary>
     /// Outcome of the send.

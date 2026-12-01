@@ -121,6 +121,14 @@ internal static class ScaffoldFixtures
                 return new(Result?.DeepClone());
             }
 
+            public JsonObject? TryResult;
+
+            public ValueTask<RemoteTryResult> TryInvokeAsync(RemoteInvocation invocation)
+            {
+                Log.Add("try " + invocation.Method.Name + " " + invocation.Arguments.ToJsonString() + " cancel=" + invocation.Cancel);
+                return new(RemoteTryResult.FromJson(TryResult!));
+            }
+
             public IRemoteList<T> GetList<T>(RemoteCollection collection, TypedCodec<T> codec)
             {
                 Log.Add("list " + collection + " #" + collection.Id + " " + collection.Mode + " " + codec.Schema);
@@ -173,6 +181,21 @@ internal static class ScaffoldFixtures
 
                 invoker.Result = null;
                 log.Add("Maybe -> " + (await proxy.Maybe() ?? "null"));
+
+                // Try surface.
+                invoker.TryResult = JsonNode.Parse("{\"state\":0,\"name\":\"Success\",\"result\":[5,null,[1,2]],\"error\":null,\"disconnectReason\":null,\"thrown\":null}")!.AsObject();
+                var tryWrap = await proxy.Try.Wrap(7);
+                log.Add("Try.Wrap -> " + tryWrap + " " + tryWrap.IsSuccess + " " + tryWrap.Value!.Value + " thrown=" + (tryWrap.ThrownKind ?? "null"));
+
+                invoker.TryResult = JsonNode.Parse("{\"state\":1,\"name\":\"RemoteError\",\"result\":null,\"error\":{\"code\":42,\"remoteType\":null,\"remoteMessage\":\"boom\",\"size\":null,\"limit\":null,\"cause\":null},\"disconnectReason\":null,\"thrown\":{\"kind\":\"RemoteInvocation\",\"message\":\"boom\"}}")!.AsObject();
+                var tryLookup = await proxy.Try.Lookup(Color.Red, RemoteCancel.After(5));
+                log.Add("Try.Lookup -> " + tryLookup + " value=" + (tryLookup.Value == null ? "null" : "set") + " code=" + tryLookup.RemoteErrorCode + " message=" + tryLookup.RemoteMessage + " thrown=" + tryLookup.ThrownKind);
+                using (var cts = new CancellationTokenSource())
+                    _ = await proxy.Try.Lookup(Color.Red, cts.Token);
+
+                invoker.TryResult = JsonNode.Parse("{\"state\":4,\"name\":\"Disconnected\",\"result\":null,\"error\":{},\"disconnectReason\":\"SocketError\",\"thrown\":{\"kind\":\"Canceled\",\"message\":\"x\"}}")!.AsObject();
+                var tryFire = await proxy.Try.Fire(null, 1);
+                log.Add("Try.Fire -> " + tryFire + " " + tryFire.State + " thrown=" + tryFire.ThrownKind);
 
                 _ = proxy.Shapes;
                 _ = proxy.Shapes;

@@ -392,6 +392,14 @@ internal static class DiagnosticDescriptors
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor TryMemberNameCollision = new(
+        id: "NEXNET050",
+        title: "Nexus member collides with the proxy's Try surface",
+        messageFormat: "Nexus interface '{0}' declares a member named '{1}', which collides with the Try surface of the generated proxy (the 'Try' accessor and its 'TryMethods' struct); rename the member",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public static DiagnosticDescriptor? FindTargetDescriptor(string id) => id switch
     {
         "NEXNET040" => TargetTypeUnsupported,
