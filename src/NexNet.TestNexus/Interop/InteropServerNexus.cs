@@ -227,6 +227,15 @@ public partial class InteropServerNexus : IInteropTokenValidatingNexus
 
     public ValueTask<int> ThrowWithResult(string message) => throw new InvalidOperationException(message);
 
+    public ValueTask<int> ThrowWithCode(int code, string message) => throw new InteropApplicationException(code, message);
+
+    /// <summary>
+    /// Sends an <see cref="InteropApplicationException"/> as its application error code and message; every other
+    /// exception as <see cref="NexNet.Transports.ConfigBase.RemoteExceptionDetail"/> selects.
+    /// </summary>
+    protected override NexusRemoteError? OnInvocationException(Exception exception, int methodId)
+        => exception is InteropApplicationException application ? new NexusRemoteError(application.Code, application.Message) : null;
+
     // ----- Session -----
     public ValueTask<string> GetIdentity() => new(Context.Identity?.DisplayName ?? "");
 
@@ -286,4 +295,23 @@ public partial class InteropServerNexus : IInteropTokenValidatingNexus
             await writer.WriteAsync(item).ConfigureAwait(false);
         await writer.CompleteAsync().ConfigureAwait(false);
     }
+}
+
+/// <summary>
+/// An application failure of <see cref="IInteropServerNexus.ThrowWithCode"/>, sent to the caller as an application
+/// error code and message.
+/// </summary>
+public sealed class InteropApplicationException : Exception
+{
+    /// <summary>Creates the exception.</summary>
+    /// <param name="code">The application error code sent to the caller.</param>
+    /// <param name="message">The remote message sent to the caller.</param>
+    public InteropApplicationException(int code, string message)
+        : base(message)
+    {
+        Code = code;
+    }
+
+    /// <summary>The application error code sent to the caller.</summary>
+    public int Code { get; }
 }

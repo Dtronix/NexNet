@@ -20,13 +20,24 @@ internal sealed class RemoteInvoker(RemoteClientDriver driver) : IRemoteInvoker
     public async ValueTask<JsonNode?> InvokeWithResultAsync(RemoteInvocation invocation)
         => (await CallAsync(invocation).ConfigureAwait(false))["result"]?.DeepClone();
 
+    /// <summary>
+    /// Op <c>tryInvoke</c> (§6.5.1), not detached: the response is the try result object once the call completes or,
+    /// for a fire-and-forget method, once its send result is known.
+    /// </summary>
+    public async ValueTask<RemoteTryResult> TryInvokeAsync(RemoteInvocation invocation)
+    {
+        if (invocation.Pipe != null)
+            throw new ArgumentException($"{invocation.Method} has no Try surface: a tryInvoke takes no pipe.");
+        return RemoteTryResult.FromJson(await CallAsync(invocation, "tryInvoke").ConfigureAwait(false));
+    }
+
     public IRemoteList<T> GetList<T>(RemoteCollection collection, TypedCodec<T> codec) => new RemoteList<T>(driver, collection, codec);
 
-    private async Task<JsonObject> CallAsync(RemoteInvocation invocation)
+    private async Task<JsonObject> CallAsync(RemoteInvocation invocation, string op = "invoke")
     {
         // Queued before the first await, so invocations are sent in call order.
         var args = BuildArguments(invocation, out var token);
-        var call = driver.CallAsync("invoke", args, timeoutMs: 0);
+        var call = driver.CallAsync(op, args, timeoutMs: 0);
         try
         {
             return await call.ConfigureAwait(false);

@@ -167,4 +167,11 @@ public partial interface IInteropServerNexus
     // ----- Collection -----
     [NexusCollection(NexusCollectionMode.BiDirectional)]
     INexusList<InteropItem> Items { get; }
+
+    // ----- Application errors (added after the collection so the existing method ids stay) -----
+    /// <summary>
+    /// Throws an <see cref="InteropApplicationException"/>; the server sends it as the application error
+    /// <paramref name="code"/> with the remote message <paramref name="message"/> (InteropServerNexus.OnInvocationException).
+    /// </summary>
+    ValueTask<int> ThrowWithCode(int code, string message);
 }

@@ -96,6 +96,18 @@ public class RemoteTryResult
             value["thrown"]?.DeepClone() as JsonObject);
     }
 
+    /// <summary>Writes the try result object of a <c>tryInvoke</c> response.</summary>
+    /// <returns>A new object with every member of the try result object.</returns>
+    public JsonObject ToJson() => new()
+    {
+        ["state"] = State,
+        ["name"] = Name,
+        ["result"] = Result?.DeepClone(),
+        ["error"] = Error?.DeepClone(),
+        ["disconnectReason"] = DisconnectReason,
+        ["thrown"] = Thrown?.DeepClone(),
+    };
+
     /// <inheritdoc />
     public override string ToString() => DisconnectReason == null ? Name : Name + " (" + DisconnectReason + ")";
 }
