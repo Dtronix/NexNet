@@ -585,6 +585,8 @@ public class JavaCompileTests
         import com.acme.chat.Color;
         import com.acme.chat.Item;
         import com.dtronix.nexnet.CancellationToken;
+        import com.dtronix.nexnet.NexusResult;
+        import com.dtronix.nexnet.NexusSendResult;
         import com.dtronix.nexnet.client.ClientConfig;
         import com.dtronix.nexnet.client.NexusClient;
         import com.dtronix.nexnet.collections.NexusCollectionMode;
@@ -677,6 +679,26 @@ public class JavaCompileTests
                 @Override
                 public void invokeVoid(int methodId, ArgumentWriter arguments) {
                     LOG.add("void " + methodId + " " + args(arguments));
+                }
+
+                @Override
+                public <R> CompletableFuture<NexusResult<R>> tryInvoke(int methodId, ArgumentWriter arguments, Formatter<R> result,
+                                                                       CancellationToken cancellationToken) {
+                    LOG.add("tryInvoke " + methodId + " " + args(arguments) + " " + token(cancellationToken));
+                    return new CompletableFuture<>();
+                }
+
+                @Override
+                public CompletableFuture<NexusResult<Void>> tryInvokeTask(int methodId, ArgumentWriter arguments,
+                                                                          CancellationToken cancellationToken) {
+                    LOG.add("tryTask " + methodId + " " + args(arguments) + " " + token(cancellationToken));
+                    return new CompletableFuture<>();
+                }
+
+                @Override
+                public CompletableFuture<NexusSendResult> tryInvokeVoid(int methodId, ArgumentWriter arguments) {
+                    LOG.add("tryVoid " + methodId + " " + args(arguments));
+                    return new CompletableFuture<>();
                 }
 
                 @Override
@@ -822,6 +844,20 @@ public class JavaCompileTests
                 expect("list 11 SERVER_TO_CLIENT");
                 proxy.boxes();
                 expect("list 12 RELAY");
+                if (proxy.tryCall() != proxy.tryCall()) {
+                    failedCount++;
+                    System.out.println("FAIL tryCall() returns a new instance");
+                }
+                proxy.tryCall().notify_("hi");
+                expect("tryVoid 0 " + "$NOTIFY");
+                proxy.tryCall().ping();
+                expect("tryTask 1 - null");
+                proxy.tryCall().add(1, 2);
+                expect("tryInvoke 2 " + "$ADD" + " none");
+                proxy.tryCall().add(1, 2, TOKEN);
+                expect("tryInvoke 2 " + "$ADD" + " token");
+                proxy.tryCall().invoke_(3, 4);
+                expect("tryInvoke 7 " + "$INVOKE" + " null");
 
                 Nexus nexus = new Nexus();
                 dispatch(nexus, 0, "$SQUARE");

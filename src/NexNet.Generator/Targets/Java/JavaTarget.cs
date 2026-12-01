@@ -167,6 +167,21 @@ internal sealed class JavaTarget : TargetLanguageBase
     {
         var diagnostics = base.Validate(ir, export, options).ToList();
 
+        // The proxy's Try accessor (runtime contract §3.5, §3.7): a server method or collection with its name is not
+        // renamed; the export is not generated.
+        var api = export.ServerApi;
+        var members = api.Methods.Select(m => (Kind: "method", m.Name, Mapped: EscapeApiMember(true, Names.Method(m.Name)), Location: m.Location ?? export.Location))
+            .Concat(api.Collections.Select(c => (Kind: "collection", c.Name, Mapped: EscapeApiMember(true, Names.Property(c.Name)), Location: export.Location)));
+        foreach (var member in members.Where(m => m.Mapped == ProxyEmitter.TryAccessor))
+        {
+            diagnostics.Add(new TargetDiagnostic(
+                DiagnosticDescriptors.TargetNameCollision.Id,
+                DisplayName,
+                member.Kind + " '" + member.Name + "' of '" + api.ClrName + "' maps to '" + ProxyEmitter.TryAccessor
+                + "', which the generated proxy's Try accessor uses",
+                member.Location));
+        }
+
         // The formatter classes refer to the type constants by simple name; a type with their name would shadow them.
         foreach (var decl in TargetIrWalker.OwnedDecls(ir, export, Flag))
         {

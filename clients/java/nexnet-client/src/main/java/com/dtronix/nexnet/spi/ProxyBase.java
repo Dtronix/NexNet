@@ -1,6 +1,8 @@
 package com.dtronix.nexnet.spi;
 
 import com.dtronix.nexnet.CancellationToken;
+import com.dtronix.nexnet.NexusResult;
+import com.dtronix.nexnet.NexusSendResult;
 import com.dtronix.nexnet.collections.NexusCollectionMode;
 import com.dtronix.nexnet.collections.NexusList;
 import com.dtronix.nexnet.pipes.NexusDuplexChannel;
@@ -21,6 +23,12 @@ import org.jspecify.annotations.Nullable;
  * <p>Cancellation: a token canceled before the invocation is sent fails the future with a
  * {@link java.util.concurrent.CancellationException} and nothing is sent. Canceling after send, through the token or
  * {@code future.cancel(true)}, sends {@code InvocationCancellation} and completes the future canceled at once.
+ *
+ * <p>Try surface (runtime contract section 3.7): the generated {@code tryCall()} view calls {@link #tryInvoke},
+ * {@link #tryInvokeTask} and {@link #tryInvokeVoid}. They share the code of the methods above and differ only in how
+ * the call's future completes: normally, with a {@link NexusResult} or {@link NexusSendResult}, for every network,
+ * remote, send or cancellation outcome. {@code cancel} on the future of {@link #tryInvoke} or {@link #tryInvokeTask}
+ * cancels the call as above and completes the future with a {@code CANCELED} result.
  */
 public abstract class ProxyBase {
     private final ProxyInvoker invoker;
@@ -75,6 +83,49 @@ public abstract class ProxyBase {
      */
     protected final void invokeVoid(int methodId, ArgumentWriter arguments) {
         invoker.invokeVoid(methodId, arguments);
+    }
+
+    /**
+     * Invokes a method that returns a value ({@code ValueTask<T>}) through the Try surface.
+     *
+     * @param methodId the method id
+     * @param arguments the argument writer, or {@link ArgumentWriter#NONE}
+     * @param result the result formatter
+     * @param cancellationToken the token, or null when the method takes none
+     * @param <R> the result type
+     * @return a future of the result; it never completes exceptionally for a network, remote, send or cancellation
+     *     outcome
+     */
+    protected final <R> CompletableFuture<NexusResult<R>> tryInvoke(int methodId, ArgumentWriter arguments,
+                                                                    Formatter<R> result,
+                                                                    @Nullable CancellationToken cancellationToken) {
+        return invoker.tryInvoke(methodId, arguments, result, cancellationToken);
+    }
+
+    /**
+     * Invokes a method that completes without a value ({@code ValueTask}) through the Try surface.
+     *
+     * @param methodId the method id
+     * @param arguments the argument writer, or {@link ArgumentWriter#NONE}
+     * @param cancellationToken the token, or null when the method takes none
+     * @return a future of the result, whose value is null; it never completes exceptionally for a network, remote,
+     *     send or cancellation outcome
+     */
+    protected final CompletableFuture<NexusResult<Void>> tryInvokeTask(int methodId, ArgumentWriter arguments,
+                                                                       @Nullable CancellationToken cancellationToken) {
+        return invoker.tryInvokeTask(methodId, arguments, cancellationToken);
+    }
+
+    /**
+     * Invokes a fire-and-forget method (C# {@code void}) through the Try surface.
+     *
+     * @param methodId the method id
+     * @param arguments the argument writer, or {@link ArgumentWriter#NONE}
+     * @return a future of the send result, complete once the outcome is known; it never completes exceptionally and
+     *     cannot be canceled
+     */
+    protected final CompletableFuture<NexusSendResult> tryInvokeVoid(int methodId, ArgumentWriter arguments) {
+        return invoker.tryInvokeVoid(methodId, arguments);
     }
 
     /**

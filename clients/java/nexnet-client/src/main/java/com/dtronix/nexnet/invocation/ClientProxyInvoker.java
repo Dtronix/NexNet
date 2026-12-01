@@ -1,6 +1,8 @@
 package com.dtronix.nexnet.invocation;
 
 import com.dtronix.nexnet.CancellationToken;
+import com.dtronix.nexnet.NexusResult;
+import com.dtronix.nexnet.NexusSendResult;
 import com.dtronix.nexnet.collections.NexusCollectionMode;
 import com.dtronix.nexnet.collections.NexusList;
 import com.dtronix.nexnet.collections.NexusListClient;
@@ -21,7 +23,8 @@ import org.jspecify.annotations.Nullable;
 /**
  * The invoker a client's proxy is created with: it lasts as long as the client and forwards to the
  * {@link InvocationRuntime} of the current session. Without one, calls fail with an {@link IllegalStateException}
- * ("not connected"), like the C# proxy.
+ * ("not connected"), like the C# proxy, and Try calls complete normally with {@code NOT_CONNECTED}, on the callback
+ * executor.
  */
 public final class ClientProxyInvoker implements ProxyInvoker {
     private final Executor callbackExecutor;
@@ -113,6 +116,41 @@ public final class ClientProxyInvoker implements ProxyInvoker {
             throw notConnected();
         }
         current.invokeVoid(methodId, arguments);
+    }
+
+    @Override
+    public <R> CompletableFuture<NexusResult<R>> tryInvoke(int methodId, ArgumentWriter arguments,
+                                                           Formatter<R> result,
+                                                           @Nullable CancellationToken cancellationToken) {
+        InvocationRuntime current = runtime;
+        return current == null ? notConnectedTry(methodId)
+            : current.tryInvoke(methodId, arguments, result, cancellationToken);
+    }
+
+    @Override
+    public CompletableFuture<NexusResult<Void>> tryInvokeTask(int methodId, ArgumentWriter arguments,
+                                                              @Nullable CancellationToken cancellationToken) {
+        InvocationRuntime current = runtime;
+        return current == null ? notConnectedTry(methodId)
+            : current.tryInvokeTask(methodId, arguments, cancellationToken);
+    }
+
+    @Override
+    public CompletableFuture<NexusSendResult> tryInvokeVoid(int methodId, ArgumentWriter arguments) {
+        InvocationRuntime current = runtime;
+        if (current != null) {
+            return current.tryInvokeVoid(methodId, arguments);
+        }
+        OutboundSend.Try send = new OutboundSend.Try();
+        NexusExecutors.execute(callbackExecutor, send::notConnected);
+        return send;
+    }
+
+    /** A Try call made without a runtime: {@code NOT_CONNECTED} on the callback executor, unless canceled first. */
+    private <R> CompletableFuture<NexusResult<R>> notConnectedTry(int methodId) {
+        OutboundCall.Try<R> call = new OutboundCall.Try<>(null, methodId, null);
+        NexusExecutors.execute(callbackExecutor, call::notConnected);
+        return call;
     }
 
     @Override

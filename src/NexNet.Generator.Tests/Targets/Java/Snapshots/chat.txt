@@ -212,6 +212,8 @@ public final class ChatHandshake {
 package com.acme.chat;
 
 import com.dtronix.nexnet.CancellationToken;
+import com.dtronix.nexnet.NexusResult;
+import com.dtronix.nexnet.NexusSendResult;
 import com.dtronix.nexnet.collections.NexusCollectionMode;
 import com.dtronix.nexnet.collections.NexusList;
 import com.dtronix.nexnet.pipes.NexusDuplexChannel;
@@ -238,6 +240,8 @@ public final class ChatServerProxy extends ProxyBase {
         com.dtronix.nexnet.serialization.Formatters.map(com.dtronix.nexnet.serialization.Formatters.STRING, com.acme.chat.formatters.Formatters.Item);
     private static final Formatter<java.util.List<com.acme.chat.Item>> F$3 =
         com.dtronix.nexnet.serialization.Formatters.list(com.acme.chat.formatters.Formatters.Item);
+
+    private final TryProxy tryProxy$ = new TryProxy();
 
     /**
      * Creates the proxy. Called by the runtime.
@@ -425,5 +429,151 @@ public final class ChatServerProxy extends ProxyBase {
      */
     public NexusList<com.acme.chat.Box<Integer>> boxes() {
         return list(12, NexusCollectionMode.RELAY, F$1);
+    }
+
+    /**
+     * The non-throwing view of this proxy: its methods return the outcome of a call as a value.
+     *
+     * <p>The futures of the {@link TryProxy} methods never complete exceptionally for a network, remote, send or
+     * cancellation outcome: they complete with a {@code NexusResult} or {@code NexusSendResult}. Pipe and channel
+     * methods and collections have no Try method.
+     *
+     * @return the view; the same instance on every call
+     */
+    public TryProxy tryCall() {
+        return tryProxy$;
+    }
+
+    /**
+     * The Try surface of {@link ChatServerProxy}: a method per method of the proxy, with the same name and parameters.
+     *
+     * <p>{@code cancel} on the future of a method with a result cancels the call as on the proxy and completes the
+     * future with a {@code CANCELED} result; the future of a fire-and-forget method cannot be canceled.
+     */
+    public final class TryProxy {
+        private TryProxy() {
+        }
+
+        /**
+         * Sends a message and forgets it.
+         *
+         * @return a future of the send result, complete once the invocation is written or has failed
+         */
+        public CompletableFuture<NexusSendResult> notify_(String text) {
+            ArgumentWriter arguments$ = writer$ -> {
+                writer$.writeArrayHeader(1);
+                com.dtronix.nexnet.serialization.Formatters.STRING.write(writer$, text);
+            };
+            return tryInvokeVoid(0, arguments$);
+        }
+
+        /**
+         * Calls {@code IChatServer.Ping} on the server.
+         *
+         * @return a future of the call's result; it never completes exceptionally
+         */
+        public CompletableFuture<NexusResult<Void>> ping() {
+            return tryInvokeTask(1, ArgumentWriter.NONE, null);
+        }
+
+        /**
+         * Returns a + b.
+         *
+         * @return a future of the call's result; it never completes exceptionally
+         */
+        public CompletableFuture<NexusResult<Integer>> add(int a, int b) {
+            return add(a, b, CancellationToken.NONE);
+        }
+
+        /**
+         * Returns a + b.
+         *
+         * @param cancellationToken cancels the call: before it is sent nothing is sent, after it the server
+         *     method is canceled
+         * @return a future of the call's result; it never completes exceptionally
+         */
+        public CompletableFuture<NexusResult<Integer>> add(int a, int b, CancellationToken cancellationToken) {
+            ArgumentWriter arguments$ = writer$ -> {
+                writer$.writeArrayHeader(2);
+                com.dtronix.nexnet.serialization.Formatters.INT.write(writer$, a);
+                com.dtronix.nexnet.serialization.Formatters.INT.write(writer$, b);
+            };
+            return tryInvoke(2, arguments$, com.dtronix.nexnet.serialization.Formatters.INT, cancellationToken);
+        }
+
+        /**
+         * Calls {@code IChatServer.Find} on the server.
+         *
+         * @return a future of the call's result; it never completes exceptionally
+         */
+        public CompletableFuture<NexusResult<@Nullable String>> find(@Nullable Integer id, @Nullable String name) {
+            ArgumentWriter arguments$ = writer$ -> {
+                writer$.writeArrayHeader(2);
+                F$0.write(writer$, id);
+                com.dtronix.nexnet.serialization.Formatters.STRING.write(writer$, name);
+            };
+            return tryInvoke(3, arguments$, com.dtronix.nexnet.serialization.Formatters.STRING, null);
+        }
+
+        /**
+         * Calls {@code IChatServer.Items} on the server.
+         *
+         * @return a future of the call's result; it never completes exceptionally
+         */
+        public CompletableFuture<NexusResult<java.util.List<com.acme.chat.Item>>> items(com.acme.chat.Box<Integer> box, java.util.@Nullable Map<String, com.acme.chat.Item> map, com.acme.chat.Color color, int small, Object money, java.util.List<com.acme.chat.Item> array) {
+            ArgumentWriter arguments$ = writer$ -> {
+                writer$.writeArrayHeader(6);
+                F$1.write(writer$, box);
+                F$2.write(writer$, map);
+                com.acme.chat.formatters.Formatters.Color.write(writer$, color);
+                com.dtronix.nexnet.serialization.Formatters.BYTE.write(writer$, small);
+                com.acme.chat.formatters.UserFormatters.com_acme_ext_MoneyFormatter.write(writer$, money);
+                F$3.write(writer$, array);
+            };
+            return tryInvoke(4, arguments$, F$3, null);
+        }
+
+        /**
+         * Calls {@code IChatServer.Invoke} on the server.
+         *
+         * @return a future of the call's result; it never completes exceptionally
+         */
+        public CompletableFuture<NexusResult<com.acme.chat.@Nullable Item>> invoke_(int w, int pipeId) {
+            ArgumentWriter arguments$ = writer$ -> {
+                writer$.writeArrayHeader(2);
+                com.dtronix.nexnet.serialization.Formatters.INT.write(writer$, w);
+                com.dtronix.nexnet.serialization.Formatters.INT.write(writer$, pipeId);
+            };
+            return tryInvoke(7, arguments$, com.acme.chat.formatters.Formatters.Item, null);
+        }
+
+        /**
+         * Calls {@code IChatServer.HashCode} on the server.
+         *
+         * @return a future of the call's result; it never completes exceptionally
+         */
+        public CompletableFuture<NexusResult<Void>> hashCode_() {
+            return tryInvokeTask(8, ArgumentWriter.NONE, null);
+        }
+
+        /**
+         * Calls {@code IChatServer.Wait} on the server.
+         *
+         * @return a future of the call's result; it never completes exceptionally
+         */
+        public CompletableFuture<NexusResult<Long>> wait_() {
+            return wait_(CancellationToken.NONE);
+        }
+
+        /**
+         * Calls {@code IChatServer.Wait} on the server.
+         *
+         * @param token cancels the call: before it is sent nothing is sent, after it the server
+         *     method is canceled
+         * @return a future of the call's result; it never completes exceptionally
+         */
+        public CompletableFuture<NexusResult<Long>> wait_(CancellationToken token) {
+            return tryInvoke(9, ArgumentWriter.NONE, com.dtronix.nexnet.serialization.Formatters.LONG, token);
+        }
     }
 }
