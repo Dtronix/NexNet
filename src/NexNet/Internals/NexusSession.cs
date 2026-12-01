@@ -517,7 +517,7 @@ internal partial class NexusSession<TNexus, TProxy> : INexusSession<TProxy>, Lar
         }
 
         // Cancel all current invocations.
-        SessionInvocationStateManager.CancelAll();
+        SessionInvocationStateManager.CancelAll(reason);
 
         // Complete the output under the write lock: PipeWriter is not thread-safe, and invocations may still be
         // sending results. A writer blocked on back pressure is released first so the lock can be taken.

@@ -33,7 +33,7 @@ APIs absent on API 24 fail `check`: `java.net.http`, `java.util.concurrent.Flow`
 
 | Package | Contents |
 |---|---|
-| `com.dtronix.nexnet` | `CancellationToken`, `CancellationTokenSource`, `Registration`, `DisconnectReason`, `TransportError`, exceptions, value types (`NexusDateTime`, `NexusDateTimeKind`, `NexusDateTimeOffset`, `NexusTimeSpan`, `NexusDateOnly`, `NexusTimeOnly`, `NexusDecimal`, `NexusVersion`, `Tuple1`..`Tuple7`, `UnsignedLongs`), `NexusRuntime` |
+| `com.dtronix.nexnet` | `CancellationToken`, `CancellationTokenSource`, `Registration`, `DisconnectReason`, `TransportError`, exceptions, the call results `NexusResult<T>`, `NexusSendResult`, `NexusCallError`, `NexusResultState`, `NexusSendState` (section 3.7), value types (`NexusDateTime`, `NexusDateTimeKind`, `NexusDateTimeOffset`, `NexusTimeSpan`, `NexusDateOnly`, `NexusTimeOnly`, `NexusDecimal`, `NexusVersion`, `Tuple1`..`Tuple7`, `UnsignedLongs`), `NexusRuntime` |
 | `com.dtronix.nexnet.serialization` | `Formatter<T>`, `MsgPackWriter`, `MsgPackReader`, `MsgPackType`, `MsgPackException`, `FormatterRegistry` |
 | `com.dtronix.nexnet.spi` | Generated-code SPI: `ProxyBase`, `ProxyInvoker`, `ArgumentWriter`, `PipeArgumentWriter`, `ClientNexusBase`, `InvocationContext`, `HandshakeDescriptor`, `ClientNexusHooks` |
 | `com.dtronix.nexnet.client` | `NexusClient`, `ClientConfig`, `TlsOptions`, `TransportKind`, `ConnectionState`, `ConnectionResult`, `StateListener`, `ClientSessionContext` |
@@ -170,6 +170,9 @@ public final class ChatServerProxy extends ProxyBase {
 | channel parameter | `CompletableFuture<Void>` (sent) | `invokeChannel(id, channel, args)` |
 | `INexusList<T>` property | `NexusList<T>` | `list(id, mode, itemFormatter)` |
 
+Every proxy also has `tryCall()`, the non-throwing view of its `void`, `ValueTask` and `ValueTask<T>` methods
+(section 3.7).
+
 - `ArgumentWriter` writes the array header (`serializedCount`) and the arguments in `wireIndex` order;
   `ArgumentWriter.NONE` sends an empty argument payload (no serialized arguments).
 - `PipeArgumentWriter` receives the runtime-assigned initial pipe id (1–255) and writes it at the pipe or channel's
@@ -243,9 +246,12 @@ public final class ChatClient {
   `<Stem>Client`. Two exports with the same stem in one package are NEXNET047.
 - **Base-member clashes.** A method or collection accessor whose Java name equals a member of the generated
   class's base gets a trailing `_`: on the proxy, `ProxyBase`'s `invoke`, `invokeTask`, `invokeVoid`,
-  `invokePipe`, `invokeChannel` and `list`; on the client nexus base, `ClientNexusBase`'s `context`,
+  `invokePipe`, `invokeChannel`, `list`, `tryInvoke`, `tryInvokeTask` and `tryInvokeVoid`; on the client nexus base, `ClientNexusBase`'s `context`,
   `onConnected`, `onDisconnected`, `onReconnecting`, `dispatch`, `separatePool`, `onInvocationException`
   and `bind`. So a C# `Invoke` method is `invoke_()` in Java.
+- **`tryCall` collision.** A method or collection accessor whose Java name is `tryCall` collides with the generated
+  Try accessor (section 3.7). It is not renamed: the generator reports NEXNET041 and does not emit the export. The
+  `TryProxy` inner class takes the proxy's method names unchanged, so the escaping above applies to it as well.
 
 ### 3.6 Collections
 
@@ -286,6 +292,154 @@ server `INexusList<T>` (protocol specification section 12):
   message already waiting for a removed hook still waits for its stage.
 - Generated item formatters run with the session's payload codec. `ResetValues` arrays (array, `bin`, ext 78) are
   split by the runtime, which hands each element to the item formatter as one value.
+
+### 3.7 Non-throwing results (Try surface)
+
+**Amendment: Try surface.** Every generated proxy gets a second surface next to its methods, the Java counterpart of
+the C# `Proxy.Try` (`NexusResult<T>`, `NexusResult`, `NexusSendResult` in `NexNet.Invocation`). A Try call returns
+its outcome as a value: its future never completes exceptionally for a network, remote, send or cancellation
+outcome. The methods of sections 3.3 and 4 keep their exact behavior (exception types, messages, causes, executor).
+The state codes are shared with C# and JavaScript (JS runtime contract section 3.11) and travel in the interop
+control protocol's `tryInvoke` (interop-control-protocol.md section 6.5.1).
+
+**Generated shape.**
+
+```java
+public final class ChatServerProxy extends ProxyBase {
+    private final TryProxy tryProxy = new TryProxy();
+
+    /** The non-throwing view of this proxy; the same instance on every call. */
+    public TryProxy tryCall() { return tryProxy; }
+
+    public final class TryProxy {   // inner class: calls the protected tryInvoke* of the enclosing proxy
+        // C# void Notify(string text)
+        public CompletableFuture<NexusSendResult> notify(String text) {
+            return tryInvokeVoid(0, w -> { w.writeArrayHeader(1); Formatters.STRING.write(w, text); });
+        }
+        // C# ValueTask Ping()
+        public CompletableFuture<NexusResult<Void>> ping() { return tryInvokeTask(1, ArgumentWriter.NONE, null); }
+        // C# ValueTask<int> Add(int a, int b, CancellationToken ct): the same two overloads as the proxy
+        public CompletableFuture<NexusResult<Integer>> add(int a, int b) { return add(a, b, CancellationToken.NONE); }
+        public CompletableFuture<NexusResult<Integer>> add(int a, int b, CancellationToken cancellationToken) {
+            return tryInvoke(2, w -> { w.writeArrayHeader(2); Formatters.INT.write(w, a); Formatters.INT.write(w, b); },
+                Formatters.INT, cancellationToken);
+        }
+    }
+}
+```
+
+| C# return | `TryProxy` method returns | `ProxyBase` method |
+|---|---|---|
+| `void` | `CompletableFuture<NexusSendResult>` | `tryInvokeVoid(id, args)` |
+| `ValueTask` | `CompletableFuture<NexusResult<Void>>` (value null) | `tryInvokeTask(id, args, token)` |
+| `ValueTask<T>` | `CompletableFuture<NexusResult<T>>` (boxed `T`) | `tryInvoke(id, args, formatter, token)` |
+| pipe or channel parameter | none: the method is not on `TryProxy` | |
+| `INexusList<T>` property | none | |
+
+- The Try surface is always generated; there is no attribute or target option for it.
+- `ProxyBase` gains the protected final `tryInvoke`, `tryInvokeTask` and `tryInvokeVoid`, and `ProxyInvoker` the
+  methods of the same names and signatures, implemented by `ClientProxyInvoker` and `InvocationRuntime`. They share
+  the code of `invoke`, `invokeTask` and `invokeVoid` (argument writing, size check, credit wait, id, send, result
+  read) and differ only in how the call's future is completed.
+- A method or collection named `tryCall` is NEXNET041 (section 3.5).
+
+**Result types** (`com.dtronix.nexnet`, final classes and enums; Java 11, no records or sealed types):
+
+| Type | Members |
+|---|---|
+| `NexusResultState` (enum) | `SUCCESS(0)`, `REMOTE_ERROR(1)`, `UNAUTHORIZED(2)`, `CANCELED(3)`, `DISCONNECTED(4)`, `NOT_CONNECTED(5)`, `TOO_LARGE(6)`, `LOCAL_FAILURE(7)`; `code()`, `static fromCode(int)` (`IllegalArgumentException` for another code) |
+| `NexusSendState` (enum) | `SENT(0)`, `DISCONNECTED(4)`, `NOT_CONNECTED(5)`, `TOO_LARGE(6)`, `LOCAL_FAILURE(7)`; `code()`, `static fromCode(int)` |
+| `NexusResult<T>` | `state()`, `isSuccess()`, `@Nullable T value()` (null unless `SUCCESS`, and null for `ValueTask`), `@Nullable NexusCallError error()` (null on `SUCCESS`, non-null otherwise), `disconnectReason()` (`DisconnectReason.NONE` unless `DISCONNECTED`), the convenience getters `remoteErrorCode()`, `remoteExceptionType()`, `remoteMessage()` (the error's fields, null unless `REMOTE_ERROR`), `getValueOrThrow()`, `throwIfFailed()`, `toString()` |
+| `NexusSendResult` | `state()`, `isSent()`, `@Nullable NexusCallError error()` (null on `SENT`), `disconnectReason()`, `throwIfFailed()`, `toString()` |
+| `NexusCallError` | `@Nullable Integer code()`, `@Nullable String remoteType()`, `@Nullable String remoteMessage()` (`REMOTE_ERROR`: the remote error code, exception type and message, each null when the server sent none), `long size()`, `long limit()` (`TOO_LARGE`: the sizes the throwing surface reports; -1 otherwise), `@Nullable Throwable cause()` (`LOCAL_FAILURE` only, below) |
+
+The numeric codes are part of the contract and equal the C# `NexusResultState`/`NexusSendState` values. Results have
+no public constructors; only the runtime creates them.
+
+**No exceptions on the Try path.** The error is a value. For `REMOTE_ERROR`, `UNAUTHORIZED`, `CANCELED`,
+`DISCONNECTED`, `NOT_CONNECTED` and `TOO_LARGE` the runtime creates no exception (and so captures no stack trace) for
+a Try call; `getValueOrThrow()` and `throwIfFailed()` create the exception when they are called, a new one per call.
+`LOCAL_FAILURE` carries in `cause()` the exception that already exists for that failure (the argument writer's or
+result formatter's exception and the wrappers listed below); it is rethrown as is.
+
+**Mapping of today's outcomes.** Each row is a way a call ends today, with the exception the throwing future
+completes with (what `ExecutionException.getCause()` returns, or the `CancellationException` itself) and the state
+the Try call reports for it.
+
+Methods with a result (`invoke`, `invokeTask`):
+
+| Situation | Throwing surface today | Try state and error |
+|---|---|---|
+| Result `CompletedResult`, read by the formatter | the value (`null` for `invokeTask`) | `SUCCESS`, value |
+| No runtime attached (`ClientProxyInvoker`) | `IllegalStateException("The client is not connected.")` | `NOT_CONNECTED` |
+| Token canceled before the call | `CancellationException("The invocation was canceled before it was sent.")` | `CANCELED` |
+| Token canceled, or `future.cancel(...)`, while waiting for credit, sending or awaiting the result | `CancellationException` of `CompletableFuture.cancel` (no message); `InvocationCancellation` sent when the call was sent | `CANCELED`; the same cancellation is sent |
+| Result `Canceled` from the server | `CancellationException("The server canceled the invocation.")` | `CANCELED` |
+| The argument writer throws | that `RuntimeException` | `LOCAL_FAILURE`, `cause` = it |
+| Arguments, or the framed body, larger than `session.sendMaxMessageSize()` | `NexusMessageTooLargeException(size, limit)` | `TOO_LARGE`, `size`, `limit` |
+| Streamed argument refused by `MessageAbort` `TooLarge` | `NexusMessageTooLargeException(0, sendMaxMessageSize)` | `TOO_LARGE`, `size` 0, `limit` |
+| Streamed argument refused by `MessageAbort` `Busy` | `NexusBusyException("The server has no room for the argument right now.")` | `LOCAL_FAILURE`, `cause` = that exception |
+| Session closed while the call waited for credit, before it took an id, when its frame failed to send, or while it awaited the result (`onClosed`, gate closed, `sendCall` after close, `onSendFailed`) | `CancellationException("The session closed.")` with cause `SessionClosedException(reason)` | `DISCONNECTED`, `disconnectReason()` = the reason (`closeReason`, else `session.disconnectReason()`) |
+| Result `Exception` | `NexusRemoteInvocationException(code, type, message)` (detail fields null when the detail is absent or malformed) | `REMOTE_ERROR`, `code`, `remoteType`, `remoteMessage` |
+| Result `Unauthorized` | `NexusUnauthorizedException()` | `UNAUTHORIZED` |
+| The result formatter throws | `NexusException("The result could not be read: " + message, e)` | `LOCAL_FAILURE`, `cause` = that `NexusException` |
+| Unknown result state `n` | `NexusException("The server returned the invalid result state n.")` | `LOCAL_FAILURE`, `cause` = that `NexusException` |
+| No free invocation id | `IllegalStateException("All invocation ids are in use.")` thrown on the send lane | `LOCAL_FAILURE`, `cause` = that exception |
+
+Fire-and-forget methods (`invokeVoid` → `tryInvokeVoid`). `invokeVoid` throws synchronously or only logs; the
+Try future completes once the outcome is known:
+
+| Situation | `invokeVoid` today | Try send state |
+|---|---|---|
+| No runtime attached | throws `IllegalStateException("The client is not connected.")` | `NOT_CONNECTED` |
+| The argument writer throws | throws that exception | `LOCAL_FAILURE`, `cause` = it |
+| Arguments larger than `sendMaxMessageSize()` | throws `NexusMessageTooLargeException(size, limit)` | `TOO_LARGE` |
+| Framed body larger than `sendMaxMessageSize()` (streamed path) | logged at `DEBUG` | `TOO_LARGE` |
+| The frame is written and flushed, or the streamed argument fully queued | returns at once | `SENT` (written to the session; it does not mean the method ran) |
+| Session closed while waiting for credit or while sending | logged at `DEBUG` (the `invokeIgnoreReturn` future fails with the `CancellationException`/`SessionClosedException` of the result table) | `DISCONNECTED`, reason |
+| Streamed argument refused by `MessageAbort` | logged at `DEBUG` (`NexusBusyException` for either reason) | `TOO_LARGE` for reason `TooLarge`, `LOCAL_FAILURE` with `cause` `NexusBusyException` for `Busy`; the send lane passes the abort reason on |
+
+Pipe and channel methods, `invokeIgnoreReturn` and collections are unchanged.
+
+**`getValueOrThrow()` and `throwIfFailed()`** throw exactly what the throwing surface completes with in the same
+situation: same class, message and cause.
+
+| State | Thrown |
+|---|---|
+| `SUCCESS` / `SENT` | nothing; `getValueOrThrow()` returns the value |
+| `REMOTE_ERROR` | `new NexusRemoteInvocationException(code, remoteType, remoteMessage)` |
+| `UNAUTHORIZED` | `new NexusUnauthorizedException()` |
+| `CANCELED` | `new CancellationException(message)`, the message of the row it came from: "The invocation was canceled before it was sent.", "The server canceled the invocation.", or none for a cancel after the call started. The result keeps which one (package-private) |
+| `DISCONNECTED` | `new CancellationException("The session closed.")` whose cause is `new SessionClosedException(disconnectReason)` |
+| `NOT_CONNECTED` | `new IllegalStateException("The client is not connected.")` |
+| `TOO_LARGE` | `new NexusMessageTooLargeException(size, limit)` |
+| `LOCAL_FAILURE` | `cause()`, rethrown as is (every cause the runtime records is unchecked) |
+
+`NexusSendResult.throwIfFailed()` uses the same table: `NOT_CONNECTED`, `TOO_LARGE` and an argument writer failure
+throw what `invokeVoid` throws today, and `DISCONNECTED` throws what the `invokeIgnoreReturn` future fails with.
+
+**One mapping in the completion code.** The runtime computes a call's outcome once, where it completes the call
+today (`completeCall`, `onClosed`, the credit-gate close callback, `sendCall`, `onSendFailed`, `onAbort`,
+`completeLater`, `ClientProxyInvoker.failed`, the fire-and-forget send completion), with one package-private mapping
+function that records the state, the value and the error fields on the call. A throwing call then completes with the
+value, or exceptionally with the exception the table above builds (through the same function `getValueOrThrow()`
+uses; cancellations still go through `OutboundCall.completeCanceled`). A Try call completes normally with a
+`NexusResult`/`NexusSendResult` built from the same fields. The throwing path is not built on the Try path: no
+dependent future, no extra stage per call, no `NexusResult` allocated for a throwing call. Both complete on the
+callback executor, as today. When two outcomes race (a cancel and the session closing), the first to complete the
+call wins, as today.
+
+**Cancelling a Try future.** The Try future of a result method is an `OutboundCall`-like subclass of
+`CompletableFuture` whose `cancel(boolean)` does what cancel does today (removes the credit waiter, or sends
+`InvocationCancellation` for a sent call and keeps its id reserved until the late result is consumed) but completes
+the future **normally** with a `CANCELED` result. It returns true when it completed the future, false when the future
+was already done. `isCancelled()` stays false and `isCompletedExceptionally()` false. A token registration cancels
+through the same method. The Try future of a fire-and-forget method cannot be canceled: its `cancel` returns false
+and does nothing (a fire-and-forget invocation has no cancellation today). A caller that completes a returned future
+itself (`complete`, `completeExceptionally`, `obtrude*`) is outside this contract.
+
+**API misuse** still throws: a null formatter (`NullPointerException`, as `invoke`), and `NexusResultState.fromCode`
+with an unknown code.
 
 ## 4. User-facing API
 
@@ -641,7 +795,8 @@ invocation credit, cancellation, and large (streamed) arguments and results (pro
 - `attach(runtime)` routes calls to a session once it is connected; `detach(runtime)` stops when that session
   closes;
 - without a runtime, calls fail with `IllegalStateException("The client is not connected.")`. Futures fail on the
-  callback executor; `invokeVoid` throws.
+  callback executor; `invokeVoid` throws. Try calls (section 3.7) complete normally with `NOT_CONNECTED` on the
+  callback executor.
 
 Public types:
 
@@ -678,6 +833,8 @@ passed to the hook.
   tell a call the session ended (`STALLED`, `TIMEOUT`, `SOCKET_ERROR` and so on) from one it canceled itself,
   which has no such cause.
 - `invokeIgnoreReturn` futures still waiting for credit fail with the same exception.
+- Try calls (section 3.7) still pending complete normally with `DISCONNECTED` and the session's `DisconnectReason`;
+  fire-and-forget Try calls not yet sent complete with `NexusSendState.DISCONNECTED`.
 - outgoing large messages are aborted. Server invocations still queued are dropped, and their budget is released.
 - the `CancellationToken` of every running client nexus method is canceled, on the invocation executor.
 - the next handler (pipes) receives `onClosed(reason)`.
@@ -865,7 +1022,7 @@ strings), `String` and `List` (JSON arrays). Floats are bit-pattern strings (`"f
 | Type | Role |
 |---|---|
 | `Scaffolding` | `SCHEMA_HASH`: the SHA-256 of the `nexnet-ir.json` the code was generated from (the host's hello `schemaHash`). `EXPORTS`, and `find(clientNexus, serverNexus)`: the export of a nexus pair by the full metadata names of its C# interfaces (`client.create`'s `nexus`), or null. |
-| `ScaffoldingExport<TProxy>` | One exported nexus pair: `clientNexus()`, `serverNexus()`, `handshake()`, `proxyFactory()`, `createNexus(ScriptHost)` (a scriptable client nexus), `createClient(config, host[, connector])`; `slots()` (the client nexus methods, then `OnConnected`, `OnDisconnected`); `methods()` / `method(name)` (`Method`: name, wire id, `ReturnKind` `VOID`/`TASK`/`TASK_OF`, `PipeKind` `NONE`/`PIPE`/`CHANNEL`, cancellable, parameter, result and channel item codecs); `collections()` / `collection(name)` (`Collection`: name, wire id, mode, item codec); `invokeByName` / `invokeUnchecked(proxy, method, args, pipe, token)` (a future of the typed-JSON result; a fire-and-forget method's future completes once it is sent, a pipe or channel method's once the invocation is sent; `IllegalArgumentException` for an unknown method or bad arguments); `list` / `listUnchecked(proxy, name)` (the `NexusList`). |
+| `ScaffoldingExport<TProxy>` | One exported nexus pair: `clientNexus()`, `serverNexus()`, `handshake()`, `proxyFactory()`, `createNexus(ScriptHost)` (a scriptable client nexus), `createClient(config, host[, connector])`; `slots()` (the client nexus methods, then `OnConnected`, `OnDisconnected`); `methods()` / `method(name)` (`Method`: name, wire id, `ReturnKind` `VOID`/`TASK`/`TASK_OF`, `PipeKind` `NONE`/`PIPE`/`CHANNEL`, cancellable, parameter, result and channel item codecs); `collections()` / `collection(name)` (`Collection`: name, wire id, mode, item codec); `invokeByName` / `invokeUnchecked(proxy, method, args, pipe, token)` (a future of the typed-JSON result; a fire-and-forget method's future completes once it is sent, a pipe or channel method's once the invocation is sent; `IllegalArgumentException` for an unknown method or bad arguments); `tryInvokeByName` / `tryInvokeUnchecked(proxy, method, args, token)` (Try surface, section 3.7: a future that never completes exceptionally, of a `TryOutcome` holding the `NexusResult` or `NexusSendResult` and the typed-JSON value of a `SUCCESS`; `IllegalArgumentException` for an unknown method, bad arguments or a pipe or channel method); `list` / `listUnchecked(proxy, name)` (the `NexusList`). |
 | `ScriptHost` | Implemented by the host: `call(ScriptCall)` runs the script of one call of a slot and returns a future of the typed-JSON result (null is the .NET default result; a failed future fails the call). The scriptable nexus calls it on the invocation executor and must not be blocked. `onConnected`/`onDisconnected` run their slots without waiting. |
 | `ScriptCall` | `slot()`, `arguments()` (typed JSON, wire order), `cancellationToken()` (`CancellationToken.NONE` for a method without one), `pipe()` (the `NexusDuplexPipe` or `NexusDuplexChannel` argument) and `channelItem()` (its item codec). |
 | `TypedCodec<T>` | `toJson(value)`, `fromJson(json)` (null is the .NET default), `formatter()`, `type()` (a `TypedJson.Type`) and `expression()` (the golden type expression, as the control protocol's `channel.writer`/`channel.reader` `type`). |

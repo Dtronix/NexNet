@@ -27,6 +27,15 @@ public class ProxyRemoteInvocationException : Exception
     /// </summary>
     public string? RemoteMessage { get; }
 
+    // Set by the detail constructor: the message is formatted from the detail on first read.
+    private readonly bool _hasDetail;
+    private string? _formattedMessage;
+
+    /// <inheritdoc />
+    public override string Message => _hasDetail
+        ? _formattedMessage ??= FormatMessage(RemoteErrorCode, RemoteExceptionType, RemoteMessage)
+        : base.Message;
+
     /// <summary>
     /// Constructs the exception with a default result
     /// </summary>
@@ -43,8 +52,9 @@ public class ProxyRemoteInvocationException : Exception
     /// <param name="remoteExceptionType">Full type name of the remote exception, or null.</param>
     /// <param name="remoteMessage">Remote message, or null.</param>
     public ProxyRemoteInvocationException(int? remoteErrorCode, string? remoteExceptionType, string? remoteMessage)
-        : base(FormatMessage(remoteErrorCode, remoteExceptionType, remoteMessage))
+        : base(DefaultMessage)
     {
+        _hasDetail = true;
         RemoteErrorCode = remoteErrorCode;
         RemoteExceptionType = remoteExceptionType;
         RemoteMessage = remoteMessage;

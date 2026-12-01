@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Threading;
 using System.Threading.Tasks;
 using NexNet.Internals;
@@ -77,7 +77,15 @@ internal interface ISessionInvocationStateManager
         NexNet.Serialization.PooledArrayBufferWriter? argumentsOwner = null);
 
     /// <summary>
-    /// Cancels all pending invocations.
+    /// Cancels all pending invocations because the session is closing, without a disconnect reason.
     /// </summary>
     void CancelAll();
+
+    /// <summary>
+    /// Completes all pending invocations because the session is closing: the <c>Try</c> surface reports them as
+    /// <see cref="NexusResultState.Disconnected"/> with <paramref name="reason"/>, the throwing surface as canceled.
+    /// A call registered from then on completes the same way without being sent.
+    /// </summary>
+    /// <param name="reason">Why the session is closing.</param>
+    void CancelAll(DisconnectReason reason) => CancelAll();
 }

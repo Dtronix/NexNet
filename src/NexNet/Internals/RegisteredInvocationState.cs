@@ -1,5 +1,4 @@
 ﻿﻿using System;
-using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Sources;
@@ -18,7 +17,7 @@ namespace NexNet.Internals;
 /// <see cref="ValueTask.AsTask"/>. A second consumption fails with <see cref="InvalidOperationException"/> instead of
 /// observing another call. Blocking on a call that has not completed waits for it.
 /// </remarks>
-internal class RegisteredInvocationState : IValueTaskSource, IResettable
+internal class RegisteredInvocationState : IValueTaskSource, IValueTaskSource<NexusResult>, IResettable
 {
     private static readonly ResettablePool<RegisteredInvocationState> _pool = new(128);
 
@@ -81,6 +80,15 @@ internal class RegisteredInvocationState : IValueTaskSource, IResettable
 
     public bool IsCanceled { get; private set; }
 
+    // Set with IsCanceled when the session ending completed the call; the reason it ended.
+    private bool _disconnected;
+    private DisconnectReason _disconnectReason;
+
+    /// <summary>
+    /// True when the session ending completed the call (it then also reports <see cref="IsCanceled"/>).
+    /// </summary>
+    public bool IsDisconnected => _disconnected;
+
     public Exception? Exception { get; set; }
 
     public InvocationResultMessage? Result { get; set; } = null;
@@ -114,6 +122,8 @@ internal class RegisteredInvocationState : IValueTaskSource, IResettable
         Volatile.Write(ref _consumed, 0);
         _send = default;
         IsCanceled = false;
+        _disconnected = false;
+        _disconnectReason = DisconnectReason.None;
         Exception = null;
         Owner = null;
         Result?.Dispose();
@@ -157,6 +167,26 @@ internal class RegisteredInvocationState : IValueTaskSource, IResettable
             return false;
 
         IsCanceled = true;
+        _source.SetResult(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Completes the pending invocation because the session ended while it was pending. The throwing surface
+    /// reports it as canceled, or rethrows <paramref name="sendFailure"/> when the send failed because of it.
+    /// </summary>
+    /// <param name="reason">Why the session ended.</param>
+    /// <param name="sendFailure">The exception the send failed with, if the session ending failed the send.</param>
+    /// <returns>True if the call succeeded.  False if the state has already been set.</returns>
+    public bool TrySetDisconnected(DisconnectReason reason, Exception? sendFailure = null)
+    {
+        if (!TryClaim())
+            return false;
+
+        IsCanceled = sendFailure == null;
+        _disconnected = true;
+        _disconnectReason = reason;
+        Exception = sendFailure;
         _source.SetResult(false);
         return true;
     }
@@ -247,33 +277,62 @@ internal class RegisteredInvocationState : IValueTaskSource, IResettable
     }
 
     /// <summary>
-    /// Throws the call's failure, if any: a local failure, a cancellation, or the peer's refusal.
+    /// Maps the completed call to its outcome without reading a value. Never throws. A remote error creates its
+    /// <see cref="ProxyRemoteInvocationException"/> here; exceptions the throwing surface creates at throw time are
+    /// not created.
     /// </summary>
-    protected void ThrowIfFailed()
+    protected NexusResultState ReadState(out Exception? error, out DisconnectReason disconnectReason)
     {
-        // Failed before any result arrived (e.g. the peer refused a large argument).
-        if (Result == null && Exception is { } failure)
-            ExceptionDispatchInfo.Throw(failure);
+        error = null;
+        disconnectReason = DisconnectReason.None;
+
+        if (_disconnected)
+        {
+            // A send that failed because the session closed keeps its exception.
+            error = Exception;
+            disconnectReason = _disconnectReason;
+            return NexusResultState.Disconnected;
+        }
 
         if (IsCanceled)
-            throw new TaskCanceledException();
+            return NexusResultState.Canceled;
 
-        switch (Result!.State)
+        var result = Result;
+
+        // Failed before any result arrived (e.g. the peer refused a large argument, or the send failed).
+        if (result == null)
+        {
+            error = Exception ?? new InvalidOperationException("Invocation completed without a result.");
+            return error is NexusMessageTooLargeException ? NexusResultState.TooLarge : NexusResultState.LocalFailure;
+        }
+
+        switch (result.State)
         {
             case InvocationResultMessage.StateType.CompletedResult:
-                return;
+                return NexusResultState.Success;
 
             case InvocationResultMessage.StateType.Exception:
-                if (Result.TryGetRemoteError(out var code, out var type, out var message))
-                    throw new ProxyRemoteInvocationException(code, type, message);
-                throw new ProxyRemoteInvocationException();
+                error = result.TryGetRemoteError(out var code, out var type, out var message)
+                    ? new ProxyRemoteInvocationException(code, type, message)
+                    : new ProxyRemoteInvocationException();
+                return NexusResultState.RemoteError;
 
             case InvocationResultMessage.StateType.Unauthorized:
-                throw new ProxyUnauthorizedException();
+                return NexusResultState.Unauthorized;
 
             default:
-                throw new InvalidOperationException($"Unknown state {Result.State}");
+                error = new InvalidOperationException($"Unknown state {result.State}");
+                return NexusResultState.LocalFailure;
         }
+    }
+
+    /// <summary>
+    /// Maps the completed call without a return value to its outcome. Never throws.
+    /// </summary>
+    private NexusResult ReadOutcome()
+    {
+        var state = ReadState(out var error, out var reason);
+        return new NexusResult(state, error, reason);
     }
 
     public ValueTaskSourceStatus GetStatus(short token) => _source.GetStatus(token);
@@ -283,25 +342,30 @@ internal class RegisteredInvocationState : IValueTaskSource, IResettable
         ValueTaskSourceOnCompletedFlags flags)
         => _source.OnCompleted(continuation, state, token, flags);
 
+    // The state is released before anything throws: Consume first, so a second read throws without releasing.
     void IValueTaskSource.GetResult(short token)
     {
         WaitIfPending(token);
         Consume(token);
-        try
-        {
-            ThrowIfFailed();
-        }
-        finally
-        {
-            Release();
-        }
+        var outcome = ReadOutcome();
+        Release();
+        outcome.ThrowIfFailed();
+    }
+
+    NexusResult IValueTaskSource<NexusResult>.GetResult(short token)
+    {
+        WaitIfPending(token);
+        Consume(token);
+        var outcome = ReadOutcome();
+        Release();
+        return outcome;
     }
 }
 
 /// <summary>
 /// A pending invocation whose method returns <typeparamref name="T"/>. Pooled per result type.
 /// </summary>
-internal sealed class RegisteredInvocationState<T> : RegisteredInvocationState, IValueTaskSource<T>
+internal sealed class RegisteredInvocationState<T> : RegisteredInvocationState, IValueTaskSource<T>, IValueTaskSource<NexusResult<T>>
 {
     private static readonly ResettablePool<RegisteredInvocationState<T>> _typedPool = new(128);
 
@@ -313,22 +377,46 @@ internal sealed class RegisteredInvocationState<T> : RegisteredInvocationState, 
     /// <inheritdoc />
     public override void Return() => _typedPool.Return(this);
 
+    /// <summary>
+    /// Maps the completed call to its outcome, reading the value of a successful call. Never throws: a value that
+    /// can not be read is a <see cref="NexusResultState.LocalFailure"/> carrying the exception.
+    /// </summary>
+    private NexusResult<T> ReadOutcome()
+    {
+        var state = ReadState(out var error, out var reason);
+        if (state != NexusResultState.Success)
+            return new NexusResult<T>(state, error, reason);
+
+        try
+        {
+            if (!Result!.TryGetResult<T>(out var value))
+                return new NexusResult<T>(NexusResultState.LocalFailure,
+                    new InvalidOperationException($"Could not get result of type {typeof(T)} from invocation result."),
+                    DisconnectReason.None);
+
+            return new NexusResult<T>(value!);
+        }
+        catch (Exception e)
+        {
+            return new NexusResult<T>(NexusResultState.LocalFailure, e, DisconnectReason.None);
+        }
+    }
+
     T IValueTaskSource<T>.GetResult(short token)
     {
         WaitIfPending(token);
         Consume(token);
-        try
-        {
-            ThrowIfFailed();
+        var outcome = ReadOutcome();
+        Release();
+        return outcome.GetValueOrThrow();
+    }
 
-            if (!Result!.TryGetResult<T>(out var result))
-                throw new InvalidOperationException($"Could not get result of type {typeof(T)} from invocation result.");
-
-            return result!;
-        }
-        finally
-        {
-            Release();
-        }
+    NexusResult<T> IValueTaskSource<NexusResult<T>>.GetResult(short token)
+    {
+        WaitIfPending(token);
+        Consume(token);
+        var outcome = ReadOutcome();
+        Release();
+        return outcome;
     }
 }

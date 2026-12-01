@@ -119,6 +119,103 @@ public interface IProxyInvoker
     }
 
     /// <summary>
+    /// Non-throwing form of <see cref="ProxyInvokeMethodCore(ushort, Memory{byte}, InvocationFlags)"/>: sends the
+    /// fire-and-forget invocation and reports the outcome instead of throwing.
+    /// </summary>
+    /// <param name="methodId">Method ID to invoke.</param>
+    /// <param name="serializedArguments">Pre-serialized argument bytes.</param>
+    /// <param name="flags">Special flags for the invocation of this method.</param>
+    /// <returns>Completes once the invocation has been written (<see cref="NexusSendState.Sent"/>) or could not be.
+    /// <see cref="NexusSendState.Disconnected"/> when the session ended while the invocation waited for credit.
+    /// Never fails.</returns>
+    ValueTask<NexusSendResult> ProxyTryInvokeMethodCore(ushort methodId, Memory<byte> serializedArguments, InvocationFlags flags);
+
+    /// <summary>
+    /// Non-throwing form of <see cref="ProxyInvokeMethodCore(ushort, PooledArrayBufferWriter, InvocationFlags)"/>.
+    /// The buffer is returned to its pool once the invocation message has been sent or the call has failed.
+    /// </summary>
+    /// <param name="methodId">Method ID to invoke.</param>
+    /// <param name="serializedArguments">Arguments written into a pooled buffer.</param>
+    /// <param name="flags">Special flags for the invocation of this method.</param>
+    /// <returns>The outcome of the send. Never fails.</returns>
+    async ValueTask<NexusSendResult> ProxyTryInvokeMethodCore(ushort methodId, PooledArrayBufferWriter serializedArguments, InvocationFlags flags)
+    {
+        try
+        {
+            return await ProxyTryInvokeMethodCore(methodId, serializedArguments.WrittenMemory, flags).ConfigureAwait(false);
+        }
+        finally
+        {
+            serializedArguments.Return();
+        }
+    }
+
+    /// <summary>
+    /// Non-throwing form of <see cref="ProxyInvokeAndWaitForResultCore(ushort, Memory{byte}, CancellationToken?)"/>:
+    /// invokes the method, waits for its completion and reports the outcome instead of throwing.
+    /// </summary>
+    /// <param name="methodId">Method ID to invoke.</param>
+    /// <param name="serializedArguments">Pre-serialized argument bytes.</param>
+    /// <param name="cancellationToken">Optional cancellation token to allow cancellation of remote invocation.</param>
+    /// <returns>The outcome of the call. Never fails; reading it twice throws <see cref="InvalidOperationException"/>.</returns>
+    ValueTask<NexusResult> ProxyTryInvokeAndWaitForResultCore(ushort methodId, Memory<byte> serializedArguments, CancellationToken? cancellationToken = null);
+
+    /// <summary>
+    /// Non-throwing form of
+    /// <see cref="ProxyInvokeAndWaitForResultCore(ushort, PooledArrayBufferWriter, CancellationToken?)"/>. The buffer
+    /// is returned to its pool when the invocation completes.
+    /// </summary>
+    /// <param name="methodId">Method ID to invoke.</param>
+    /// <param name="serializedArguments">Arguments written into a pooled buffer.</param>
+    /// <param name="cancellationToken">Optional cancellation token to allow cancellation of remote invocation.</param>
+    /// <returns>The outcome of the call. Never fails.</returns>
+    async ValueTask<NexusResult> ProxyTryInvokeAndWaitForResultCore(ushort methodId, PooledArrayBufferWriter serializedArguments, CancellationToken? cancellationToken = null)
+    {
+        try
+        {
+            return await ProxyTryInvokeAndWaitForResultCore(methodId, serializedArguments.WrittenMemory, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            serializedArguments.Return();
+        }
+    }
+
+    /// <summary>
+    /// Non-throwing form of
+    /// <see cref="ProxyInvokeAndWaitForResultCore{TReturn}(ushort, Memory{byte}, CancellationToken?)"/>: invokes the
+    /// method, waits for its completion and reports the outcome, with the returned value, instead of throwing.
+    /// </summary>
+    /// <typeparam name="TReturn">Expected type to be returned by the remote invocation proxy.</typeparam>
+    /// <param name="methodId">Method ID to invoke.</param>
+    /// <param name="serializedArguments">Pre-serialized argument bytes.</param>
+    /// <param name="cancellationToken">Optional cancellation token to allow cancellation of remote invocation.</param>
+    /// <returns>The outcome of the call. Never fails; reading it twice throws <see cref="InvalidOperationException"/>.</returns>
+    ValueTask<NexusResult<TReturn>> ProxyTryInvokeAndWaitForResultCore<TReturn>(ushort methodId, Memory<byte> serializedArguments, CancellationToken? cancellationToken = null);
+
+    /// <summary>
+    /// Non-throwing form of
+    /// <see cref="ProxyInvokeAndWaitForResultCore{TReturn}(ushort, PooledArrayBufferWriter, CancellationToken?)"/>.
+    /// The buffer is returned to its pool when the invocation completes.
+    /// </summary>
+    /// <typeparam name="TReturn">Expected type to be returned by the remote invocation proxy.</typeparam>
+    /// <param name="methodId">Method ID to invoke.</param>
+    /// <param name="serializedArguments">Arguments written into a pooled buffer.</param>
+    /// <param name="cancellationToken">Optional cancellation token to allow cancellation of remote invocation.</param>
+    /// <returns>The outcome of the call. Never fails.</returns>
+    async ValueTask<NexusResult<TReturn>> ProxyTryInvokeAndWaitForResultCore<TReturn>(ushort methodId, PooledArrayBufferWriter serializedArguments, CancellationToken? cancellationToken = null)
+    {
+        try
+        {
+            return await ProxyTryInvokeAndWaitForResultCore<TReturn>(methodId, serializedArguments.WrittenMemory, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            serializedArguments.Return();
+        }
+    }
+
+    /// <summary>
     /// Gets the Initial Id of the duplex pipe.
     /// </summary>
     /// <param name="pipe">Pipe to retrieve the Id of.</param>

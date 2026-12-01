@@ -8,6 +8,7 @@ using NexNet.Internals;
 using NexNet.Pools;
 using NexNet.Logging;
 using NexNet.Messages;
+using NexNet.Diagnostics;
 
 namespace NexNet.Invocation;
 
@@ -29,9 +30,12 @@ internal class SessionInvocationStateManager : ISessionInvocationStateManager
     // 1 once CancelAll has run: the session is closing, and a call registered from then on is canceled at once.
     private int _closed;
 
+    // Why the session is closing; written before _closed.
+    private DisconnectReason _closedReason;
+
     /// <summary>
     /// Test hook: runs after a call has taken its id and right before it registers, so a test can run
-    /// <see cref="CancelAll"/> inside the window where a disconnect used to leave the call pending forever.
+    /// <see cref="CancelAll(DisconnectReason)"/> inside the window where a disconnect used to leave the call pending forever.
     /// </summary>
     internal Action? InternalBeforeRegister;
     //private readonly ConcurrentDictionary<int, RegisteredNexusPipe> _waitingPipes;
@@ -99,23 +103,11 @@ internal class SessionInvocationStateManager : ISessionInvocationStateManager
 
         state.Result = message;
 
-        switch (message.State)
-        {
-            case InvocationResultMessage.StateType.CompletedResult:
-                state.TrySetResult();
-                break;
-            case InvocationResultMessage.StateType.Exception:
-                state.TrySetException(new InvocationException(message.InvocationId));
-                break;
-            case InvocationResultMessage.StateType.Canceled:
-                state.TrySetCanceled();
-                break;
-
-            default:
-                state.TrySetException(new Exception("Invalid state returned."));
-                break;
-
-        }
+        // The state maps the result (value, remote error, unauthorized or an unknown state) when it is read.
+        if (message.State == InvocationResultMessage.StateType.Canceled)
+            state.TrySetCanceled();
+        else
+            state.TrySetResult();
     }
 
     // Pooled: read exactly once, by the proxy or by the state (ObserveSend), never by user code.
@@ -161,12 +153,14 @@ internal class SessionInvocationStateManager : ISessionInvocationStateManager
         }
         catch (OperationCanceledException)
         {
-            credit = false;
+            state.TrySetCanceled();
+            return;
         }
 
+        // No credit without a cancellation: the session ended while the call waited for credit.
         if (!credit)
         {
-            state.TrySetCanceled();
+            state.TrySetDisconnected(ClosedReason(session));
             return;
         }
 
@@ -189,7 +183,7 @@ internal class SessionInvocationStateManager : ISessionInvocationStateManager
         if (Interlocked.CompareExchange(ref _closed, 0, 0) != 0)
         {
             ForgetUnsent(state);
-            state.TrySetCanceled();
+            state.TrySetDisconnected(ClosedReason(session));
             return;
         }
 
@@ -213,13 +207,21 @@ internal class SessionInvocationStateManager : ISessionInvocationStateManager
             // Canceled while streaming a large argument: never executed, so no reply comes. Like any call canceled
             // before it is sent, it throws TaskCanceledException.
             ForgetUnsent(state);
-            state.TrySetCanceled();
+            if (cancellationToken?.IsCancellationRequested != true && IsClosing(session))
+                state.TrySetDisconnected(ClosedReason(session));
+            else
+                state.TrySetCanceled();
             return;
         }
         catch (Exception e)
         {
             ForgetUnsent(state);
-            state.TrySetException(e);
+
+            // The session ending failed the send: reported as disconnected, rethrown as is by the throwing surface.
+            if (IsClosing(session))
+                state.TrySetDisconnected(ClosedReason(session), e);
+            else
+                state.TrySetException(e);
             return;
         }
 
@@ -253,6 +255,25 @@ internal class SessionInvocationStateManager : ISessionInvocationStateManager
 
         state.TrySetCanceled();
         _nexusSession.ControlSender.RequestInvocationCancellation(invocationId);
+    }
+
+    /// <summary>
+    /// True once the session is closing: <see cref="CancelAll(DisconnectReason)"/> has run or the session left the
+    /// connected state.
+    /// </summary>
+    private bool IsClosing(INexusSession session)
+        => Volatile.Read(ref _closed) != 0 || session.State != ConnectionState.Connected;
+
+    /// <summary>
+    /// Why the session is closing: the reason given to <see cref="CancelAll(DisconnectReason)"/>, else the session's
+    /// own.
+    /// </summary>
+    private DisconnectReason ClosedReason(INexusSession session)
+    {
+        if (Volatile.Read(ref _closed) != 0 && _closedReason != DisconnectReason.None)
+            return _closedReason;
+
+        return session is IMeteredSession metered ? metered.DisconnectReason : DisconnectReason.None;
     }
 
     /// <summary>
@@ -305,8 +326,12 @@ internal class SessionInvocationStateManager : ISessionInvocationStateManager
         }
     }
 
-    public void CancelAll()
+    public void CancelAll() => CancelAll(DisconnectReason.None);
+
+    public void CancelAll(DisconnectReason reason)
     {
+        _closedReason = reason;
+
         // Set before reading the states, so a call registering concurrently either is seen here or sees the flag.
         Interlocked.Exchange(ref _closed, 1);
 
@@ -315,7 +340,7 @@ internal class SessionInvocationStateManager : ISessionInvocationStateManager
         foreach (var invocationState in _invocationStates)
         {
             if (_invocationStates.TryRemove(invocationState))
-                invocationState.Value.TrySetCanceled();
+                invocationState.Value.TrySetDisconnected(reason);
         }
 
         lock (_currentInvocationsLock)
