@@ -35,7 +35,10 @@ internal sealed class JsScaffoldingNames
 /// client nexus method (and <c>onConnected</c>/<c>onDisconnected</c>) hands its typed-JSON arguments to a
 /// <c>ScriptHost</c>, which runs the slot's script, and converts the typed-JSON result back; and the
 /// <c>&lt;Stem&gt;Scaffolding</c> instance of <c>ScaffoldingExport</c>: <c>invokeByName(proxy, method, args, { pipe, signal })</c>
-/// with typed-JSON arguments and result, collections by name, method/collection/slot tables and the client factory.</item>
+/// with typed-JSON arguments and result, <c>tryInvokeByName(proxy, method, args, { signal })</c> through the proxy's Try
+/// surface (a <c>TryOutcome</c>: the <c>NexusResult</c> or <c>NexusSendResult</c> and the typed JSON of a
+/// <c>Success</c> value; control protocol op <c>tryInvoke</c>), collections by name, method/collection/slot tables and
+/// the client factory.</item>
 /// <item><c>test-codecs.js</c>: a <c>TypedCodec</c> per type the exports use (typed JSON to and from JavaScript values
 /// through the generated formatters), the declared type schemas, and <c>forType(expression)</c> for channel item
 /// types.</item>
@@ -285,6 +288,29 @@ internal static class JsScaffoldingEmitter
             }
 
             w.Line();
+            using (w.Block("_tryInvoke(proxy, method, args, signal)"))
+            {
+                using (w.Block("switch (method)"))
+                {
+                    foreach (var method in server.Methods)
+                    {
+                        if (!JsProxyEmitter.HasTryMember(method))
+                        {
+                            w.Line("case " + JsSyntax.String(method.Name) + ":");
+                            w.Indent().Line("throw " + Se + ".noTrySurface(method);").Unindent();
+                            continue;
+                        }
+
+                        using (w.Block("case " + JsSyntax.String(method.Name) + ":"))
+                            WriteTryInvokeCase(w, context, method, codecs);
+                    }
+
+                    w.Line("default:");
+                    w.Indent().Line("return super._tryInvoke(proxy, method, args, signal);").Unindent();
+                }
+            }
+
+            w.Line();
             using (w.Block("list(proxy, collection)"))
             {
                 using (w.Block("switch (collection)"))
@@ -352,6 +378,30 @@ internal static class JsScaffoldingEmitter
                 w.Line("return " + call + ".then((r) => " + codecs.For(method.ReturnType!) + ".toJson(r));");
                 break;
         }
+    }
+
+    /// <summary>
+    /// A case of <c>_tryInvoke</c>: the call through <c>proxy.results</c> (runtime contract §3.11), resolving with a
+    /// <c>TryOutcome</c>: the result and, for the <c>Success</c> of a <c>ValueTask&lt;T&gt;</c> method, its typed JSON.
+    /// </summary>
+    private static void WriteTryInvokeCase(CodeWriter w, JsContext context, MethodIr method, CodecTable codecs)
+    {
+        var values = JsProxyEmitter.WireOrder(method).Where(p => p.Param.Kind == ParamKind.Value).Select(p => p.Param).ToList();
+        w.Line(Se + ".expectArguments(method, args, " + JsSyntax.Int(values.Count) + ");");
+
+        var args = method.Params
+            .Where(p => p.Kind == ParamKind.Value)
+            .Select(p => codecs.For(JsProxyEmitter.Value(p)) + ".fromJson(args[" + JsSyntax.Int(values.IndexOf(p)) + "])")
+            .ToList();
+        if (method.HasCancellation)
+            args.Add("{ signal }");
+        var call = "proxy." + JsProxyEmitter.ResultsMember + "." + JsProxyEmitter.MethodName(context, method.Name, JsProxyEmitter.ReservedMembers)
+                   + "(" + string.Join(", ", args) + ")";
+
+        if (ReturnKindName(method) == "TaskOf")
+            w.Line("return " + call + ".then((r) => " + Se + ".tried(r, r.ok ? " + codecs.For(method.ReturnType!) + ".toJson(r.value) : null));");
+        else
+            w.Line("return " + call + ".then(" + Se + ".tried);");
     }
 
     /// <summary>The <c>returnKind</c> of a method: pipe methods and value-less results complete like <c>Task</c>.</summary>

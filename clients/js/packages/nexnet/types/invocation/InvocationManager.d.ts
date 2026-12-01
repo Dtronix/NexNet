@@ -8,7 +8,6 @@
  * transport's data callback; user code (nexus methods) and promise settlement never run re-entrantly from there.
  * @module
  */
-import { NexusRemoteInvocationError } from '../contract/errors.js';
 import { SessionBudget } from './SessionBudget.js';
 /** Largest serialized arguments that are never streamed (§6.1): 65,535 minus the 9-byte worst-case body overhead. */
 export declare const MAX_ARGUMENT_SIZE: number;
@@ -48,21 +47,32 @@ export type PipeHooks = {
     release?: (ctx: import('../contract/nexus.js').DispatchContext) => void;
 };
 export type OutboundCall = {
+    methodId: number;
     /**
      * False for IgnoreReturn invocations.
      */
     expectResult: boolean;
     signal: AbortSignal | undefined;
+    /**
+     * Reads the result value; undefined for
+     * none (the call then completes with undefined).
+     */
+    returns: import('../contract/codec.js').Formatter<any> | undefined;
+    /**
+     * True for a Try call: it resolves with its result and never rejects.
+     */
+    tryMode: boolean;
     phase: 'waiting' | 'sending' | 'sent';
     /**
      * The reserved invocation ID, or -1.
      */
     id: number;
     settled: boolean;
-    resolve: (value: Uint8Array | null) => void;
+    resolve: (value: unknown) => void;
     reject: (error: unknown) => void;
     onAbort: (() => void) | null;
 };
+export type InvokeMode = 'throw' | 'try';
 export type QueuedInvocation = {
     message: import('./messages.js').InvocationMessage;
     controller: AbortController;
@@ -169,34 +179,27 @@ export declare class InvocationManager {
      */
     largeMessageSnapshots(now?: number): import('../diagnostics/snapshot.js').NexusLargeMessageSnapshot[];
     /**
-     * Sends an invocation. With `expectResult` it resolves with the result value (the embedded MessagePack, or null when
-     * the result carries none); without, it is an IgnoreReturn invocation that resolves once sent.
+     * Sends an invocation. With `expectResult` it completes with the result value, read with `returns` (undefined
+     * without `returns`); without, it is an IgnoreReturn invocation that completes once sent.
      *
-     * Waits in FIFO order for invocation credit. A cancel before send rejects with the cancellation error and sends
-     * nothing; a cancel after send (result calls only) rejects at once, sends `InvocationCancellation` and consumes the
-     * late result (§4.5).
+     * Waits in FIFO order for invocation credit. A cancel before send fails the call and sends nothing; a cancel after
+     * send (result calls only) fails it at once, sends `InvocationCancellation` and consumes the late result (§4.5).
+     *
+     * The outcome is computed once, where the call settles, as a value or a failure result (`./results.js`). In `'throw'`
+     * mode the promise resolves with the value or rejects with the failure's error; in `'try'` mode it resolves with the
+     * result (`NexusResult`, or `NexusSendResult` without `expectResult`) and never rejects.
      *
      * @param {number} methodId
      * @param {Uint8Array | null} args The serialized arguments array; null for none.
-     * @param {{ signal?: AbortSignal, flags?: number, expectResult: boolean }} options
-     * @returns {Promise<Uint8Array | null>}
+     * @param {{ signal?: AbortSignal, flags?: number, expectResult: boolean, returns?: import('../contract/codec.js').Formatter<any>, mode?: InvokeMode }} options
+     * @returns {Promise<any>}
      */
-    invoke(methodId: number, args: Uint8Array | null, { signal, flags, expectResult }: {
+    invoke(methodId: number, args: Uint8Array | null, { signal, flags, expectResult, returns, mode }: {
         signal?: AbortSignal;
         flags?: number;
         expectResult: boolean;
-    }): Promise<Uint8Array | null>;
+        returns?: import('../contract/codec.js').Formatter<any>;
+        mode?: InvokeMode;
+    }): Promise<any>;
 }
-/**
- * An `AbortError` whose `cause` is a `NexusTransportError` with the disconnect reason. `cause` is
- * set as an own property: not every platform's `DOMException` constructor accepts it.
- * @param {number} reason
- * @returns {DOMException}
- */
-export declare function sessionEndedError(reason: number): DOMException;
-/**
- * The error of an Exception result. The message mirrors C# `ProxyRemoteInvocationException`.
- * @param {import('./messages.js').RemoteErrorDetail | null} detail
- * @returns {NexusRemoteInvocationError}
- */
-export declare function remoteInvocationError(detail: import('./messages.js').RemoteErrorDetail | null): NexusRemoteInvocationError;
+export { remoteInvocationError, sessionEndedError } from './results.js';

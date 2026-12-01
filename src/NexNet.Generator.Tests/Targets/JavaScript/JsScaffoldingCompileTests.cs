@@ -139,7 +139,7 @@ public class JsScaffoldingCompileTests
         import { ChatScaffolding, ChatScriptableNexus } from './scaffolding/ChatScaffolding.js';
         import { EXPORTS, SCHEMA_HASH, find } from './scaffolding/index.js';
         import { C$0, C$3, SCHEMAS, forType } from './scaffolding/test-codecs.js';
-        import { ON_CONNECTED, ScriptCall, TypedCodec, runScript, type ScriptHost } from './scaffolding/scaffolding-runtime.js';
+        import { ON_CONNECTED, ScriptCall, TypedCodec, runScript, type ScriptHost, type TryOutcome } from './scaffolding/scaffolding-runtime.js';
         import * as tj from './scaffolding/typed-json.js';
         import type { ChatServerProxy } from './ChatServerNexus.js';
         import type { Item } from './Item.js';
@@ -149,6 +149,8 @@ public class JsScaffoldingCompileTests
         const client = ChatScaffolding.createClient({ webSocket: { url: 'ws://localhost:1' } }, host);
         const proxy: ChatServerProxy = client.proxy;
         const result: Promise<unknown> = ChatScaffolding.invokeByName(proxy, 'Add', [1, 2], { signal: new AbortController().signal });
+        const tried: Promise<TryOutcome> = ChatScaffolding.tryInvokeByName(proxy, 'Add', [1, 2], { signal: new AbortController().signal });
+        const triedState: Promise<number> = tried.then((t) => t.result.state);
         const n: number = C$0.fromJson(3);
         const item: Item = C$3.fromJson([1, 'a']);
         const json: unknown = C$0.toJson(n);
@@ -161,7 +163,7 @@ public class JsScaffoldingCompileTests
         const kind: 'Void' | 'Task' | 'TaskOf' | undefined = ChatScaffolding.method('Add')?.returnKind;
         const call: Promise<unknown> = runScript(host, ON_CONNECTED, [true], null, null, null);
         const slots: readonly string[] = ChatScaffolding.slots;
-        void [nexus, result, item, json, codec, hash, found, count, bytes, shape, kind, call, slots];
+        void [nexus, result, triedState, item, json, codec, hash, found, count, bytes, shape, kind, call, slots];
         """;
 
     private static Dictionary<string, string> ChatSupport => new()
@@ -265,6 +267,14 @@ class EchoProxy extends InteropScaffolding.proxyType {
     return Promise.resolve(options.returns.read(r));
   }
   _invokeVoid() {}
+  // The Try surface: the echo as a Success, or the failure set in tryFailure.
+  _tryInvoke(methodId, args, options) {
+    if (this.tryFailure) return Promise.resolve(this.tryFailure);
+    return this._invoke(methodId, args, options).then((value) => ({ ok: true, state: 0, value }));
+  }
+  _tryInvokeVoid() {
+    return Promise.resolve(this.tryFailure ?? { ok: true, state: 0 });
+  }
   _invokePipe() {
     return Promise.resolve();
   }
@@ -441,6 +451,21 @@ await rejects(InteropScaffolding.invokeByName(proxy, 'EchoByte', [256]), RangeEr
 await rejects(InteropScaffolding.invokeByName(proxy, 'EchoInt32', ['x']), TypeError, 'not an integer');
 await rejects(InteropScaffolding.invokeByName(proxy, 'EchoPipe', [], { pipe: 'not a pipe' }), TypeError, 'pipe check');
 await rejects(InteropScaffolding.invokeByName(proxy, 'EchoInt64Channel', [], { pipe: null }), TypeError, 'channel check');
+
+let tried = await InteropScaffolding.tryInvokeByName(proxy, 'Delay', [10, 42], { signal: abort.signal });
+check(tried.result.ok === true && tried.result.value === 10 && tried.value === 10, 'tryInvokeByName Delay ' + show(tried));
+tried = await InteropScaffolding.tryInvokeByName(proxy, 'Ping', []);
+check(tried.result.state === 0 && tried.value === null, 'tryInvokeByName Ping ' + show(tried));
+tried = await InteropScaffolding.tryInvokeByName(proxy, 'Notify', ['x']);
+check(tried.result.state === 0 && tried.value === null, 'tryInvokeByName Notify ' + show(tried));
+proxy.tryFailure = { ok: false, state: 4, error: { code: null, remoteType: null, remoteMessage: null, cause: undefined, disconnectReason: 20, size: null, limit: null } };
+tried = await InteropScaffolding.tryInvokeByName(proxy, 'Delay', [10, 42]);
+check(tried.result === proxy.tryFailure && tried.value === null, 'tryInvokeByName failure ' + show(tried));
+proxy.tryFailure = null;
+await rejects(InteropScaffolding.tryInvokeByName(proxy, 'Nope', []), TypeError, 'tryInvokeByName unknown method');
+await rejects(InteropScaffolding.tryInvokeByName(proxy, 'EchoInt32', []), TypeError, 'tryInvokeByName missing argument');
+await rejects(InteropScaffolding.tryInvokeByName(proxy, 'EchoPipe', []), TypeError, 'tryInvokeByName pipe method');
+await rejects(InteropScaffolding.tryInvokeByName(proxy, 'EchoInt64Channel', []), TypeError, 'tryInvokeByName channel method');
 
 const client = InteropScaffolding.createClient({ webSocket: { url: 'ws://localhost:1' } }, new Host());
 check(client instanceof NexusClient && client.nexus instanceof InteropScriptableNexus, 'createClient');

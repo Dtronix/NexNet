@@ -192,6 +192,20 @@ internal sealed class JavaScriptTarget : TargetLanguageBase
             }
         }
 
+        // The proxy's getter of the Try surface (runtime contract §3.11) takes the name 'results': a server method or
+        // collection mapped to it would hide it, so it is reported instead of escaped.
+        var server = export.ServerApi;
+        var members = server.Methods.Select(m => (Kind: "method", m.Name, Mapped: EscapeApiMember(true, Names.Method(m.Name)), Location: m.Location ?? export.Location))
+            .Concat(server.Collections.Select(c => (Kind: "collection", c.Name, Mapped: EscapeApiMember(true, Names.Property(c.Name)), Location: export.Location)));
+        foreach (var member in members.Where(m => m.Mapped == JsProxyEmitter.ResultsMember))
+        {
+            diagnostics.Add(new TargetDiagnostic(
+                DiagnosticDescriptors.TargetNameCollision.Id,
+                DisplayName,
+                member.Kind + " '" + member.Name + "' of '" + server.ClrName + "' maps to '" + member.Mapped + "', which the proxy's Try surface getter uses",
+                member.Location));
+        }
+
         // The export module's declarations import the types its methods use by name, beside its own exports.
         var exported = new HashSet<string>(JsExportNames.Of(export).All, StringComparer.Ordinal);
         foreach (var decl in TargetIrWalker.OwnedDecls(ir, export, Flag))

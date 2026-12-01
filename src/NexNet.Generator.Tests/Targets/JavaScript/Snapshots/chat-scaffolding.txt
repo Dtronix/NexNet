@@ -201,6 +201,53 @@ class ChatScaffoldingExport extends $se {
     }
   }
 
+  _tryInvoke(proxy, method, args, signal) {
+    switch (method) {
+      case 'Notify': {
+        $se.expectArguments(method, args, 1);
+        return proxy.results.notify($tc.C$1.fromJson(args[0])).then($se.tried);
+      }
+      case 'Ping': {
+        $se.expectArguments(method, args, 0);
+        return proxy.results.ping().then($se.tried);
+      }
+      case 'Add': {
+        $se.expectArguments(method, args, 2);
+        return proxy.results.add($tc.C$0.fromJson(args[0]), $tc.C$0.fromJson(args[1]), { signal }).then((r) => $se.tried(r, r.ok ? $tc.C$0.toJson(r.value) : null));
+      }
+      case 'Find': {
+        $se.expectArguments(method, args, 2);
+        return proxy.results.find($tc.C$10.fromJson(args[0]), $tc.C$11.fromJson(args[1])).then((r) => $se.tried(r, r.ok ? $tc.C$11.toJson(r.value) : null));
+      }
+      case 'Items': {
+        $se.expectArguments(method, args, 6);
+        return proxy.results.items($tc.C$12.fromJson(args[0]), $tc.C$13.fromJson(args[1]), $tc.C$9.fromJson(args[2]), $tc.C$14.fromJson(args[3]), $tc.C$2.fromJson(args[4]), $tc.C$15.fromJson(args[5])).then((r) => $se.tried(r, r.ok ? $tc.C$16.toJson(r.value) : null));
+      }
+      case 'Upload':
+        throw $se.noTrySurface(method);
+      case 'Stream':
+        throw $se.noTrySurface(method);
+      case 'Invoke': {
+        $se.expectArguments(method, args, 2);
+        return proxy.results.invoke($tc.C$0.fromJson(args[0]), $tc.C$0.fromJson(args[1])).then((r) => $se.tried(r, r.ok ? $tc.C$5.toJson(r.value) : null));
+      }
+      case 'Constructor': {
+        $se.expectArguments(method, args, 0);
+        return proxy.results.constructor_().then($se.tried);
+      }
+      case 'Wait': {
+        $se.expectArguments(method, args, 0);
+        return proxy.results.wait({ signal }).then((r) => $se.tried(r, r.ok ? $tc.C$17.toJson(r.value) : null));
+      }
+      case 'Search': {
+        $se.expectArguments(method, args, 1);
+        return proxy.results.search($tc.C$1.fromJson(args[0]), { signal }).then((r) => $se.tried(r, r.ok ? $tc.C$0.toJson(r.value) : null));
+      }
+      default:
+        return super._tryInvoke(proxy, method, args, signal);
+    }
+  }
+
   list(proxy, collection) {
     switch (collection) {
       case 'Names':

@@ -113,6 +113,77 @@ export declare class ChatServerProxy extends $rt.ProxyBase {
    * Mode `BiDirectional`. The same list is returned every time; call `enable()` to synchronize it.
    */
   get bytes(): $rt.NexusList<number>;
+  /**
+   * The Try surface of `ChatServerProxy`: the same calls, resolving with their outcome as a `NexusResult` (`NexusSendResult` for fire-and-forget methods) instead of rejecting.
+   *
+   * The promises never reject for a network, remote, send or cancellation outcome. Methods with a pipe or channel parameter have no member. The same frozen object is returned every time.
+   */
+  readonly results: ChatServerProxyResults;
+}
+
+/**
+ * The Try surface of `ChatServerProxy`: the same calls, resolving with their outcome as a `NexusResult` (`NexusSendResult` for fire-and-forget methods) instead of rejecting.
+ *
+ * The type of `proxy.results`. The promises never reject for a network, remote, send or cancellation outcome. Methods with a pipe or channel parameter have no member. The same frozen object is returned every time.
+ */
+export interface ChatServerProxyResults {
+  /**
+   * Sends a message and forgets it.
+   *
+   * @returns Resolves with `Sent` once the invocation is handed to the session, or with why it was not; never rejects.
+   */
+  notify(text: string): Promise<$rt.NexusSendResult>;
+  /**
+   * Calls `IChatServer.Ping` on the server.
+   *
+   * @returns Resolves with the outcome of the call; never rejects.
+   */
+  ping(): Promise<$rt.NexusResult<void>>;
+  /**
+   * Returns a + b.
+   *
+   * @param options `signal` cancels the call as it does the proxy method's; the result is then `Canceled` with `signal.reason` as `error.cause`.
+   * @returns Resolves with the outcome of the call and its result; never rejects.
+   */
+  add(a: number, b: number, options?: { signal?: AbortSignal }): Promise<$rt.NexusResult<number>>;
+  /**
+   * Calls `IChatServer.Find` on the server.
+   *
+   * @returns Resolves with the outcome of the call and its result; never rejects.
+   */
+  find(id: number | null, name: string | null): Promise<$rt.NexusResult<string | null>>;
+  /**
+   * Calls `IChatServer.Items` on the server.
+   *
+   * @returns Resolves with the outcome of the call and its result; never rejects.
+   */
+  items(box: Box<number>, map: Map<string, Item | null> | null, color: Color, small: number, money: unknown, array: Array<Item>): Promise<$rt.NexusResult<Array<Item>>>;
+  /**
+   * Calls `IChatServer.Invoke` on the server.
+   *
+   * @returns Resolves with the outcome of the call and its result; never rejects.
+   */
+  invoke(w: number, pipeId: number): Promise<$rt.NexusResult<Item | null>>;
+  /**
+   * Calls `IChatServer.Constructor` on the server.
+   *
+   * @returns Resolves with the outcome of the call; never rejects.
+   */
+  constructor_(): Promise<$rt.NexusResult<void>>;
+  /**
+   * Calls `IChatServer.Wait` on the server.
+   *
+   * @param options `signal` cancels the call as it does the proxy method's; the result is then `Canceled` with `signal.reason` as `error.cause`.
+   * @returns Resolves with the outcome of the call and its result; never rejects.
+   */
+  wait(options?: { signal?: AbortSignal }): Promise<$rt.NexusResult<bigint>>;
+  /**
+   * Calls `IChatServer.Search` on the server.
+   *
+   * @param $options `signal` cancels the call as it does the proxy method's; the result is then `Canceled` with `signal.reason` as `error.cause`.
+   * @returns Resolves with the outcome of the call and its result; never rejects.
+   */
+  search(options: string, $options?: { signal?: AbortSignal }): Promise<$rt.NexusResult<number>>;
 }
 
 /**
@@ -347,6 +418,54 @@ export class ChatServerProxy extends $rt.ProxyBase {
    */
   get bytes() {
     return this._collection(15, $rt.byteFormatter, { mode: $rt.NexusCollectionMode.BiDirectional, valuesFormatter: $rt.binFormatter });
+  }
+
+  /** The Try surface, created on first read. */
+  #results;
+
+  /**
+   * The Try surface of `ChatServerProxy`: the same calls, resolving with their outcome as a `NexusResult` (`NexusSendResult` for fire-and-forget methods) instead of rejecting.
+   *
+   * The promises never reject for a network, remote, send or cancellation outcome. Methods with a pipe or channel parameter have no member. The same frozen object is returned every time.
+   */
+  get results() {
+    return (this.#results ??= Object.freeze({
+      notify: (text) => this._tryInvokeVoid(0, ($w) => {
+        $w.writeArrayHeader(1);
+        $rt.stringFormatter.write($w, text);
+      }),
+      ping: () => this._tryInvoke(1, null),
+      add: (a, b, options) => this._tryInvoke(2, ($w) => {
+        $w.writeArrayHeader(2);
+        $rt.int32Formatter.write($w, a);
+        $rt.int32Formatter.write($w, b);
+      }, { signal: options?.signal, returns: $rt.int32Formatter }),
+      find: (id, name) => this._tryInvoke(3, ($w) => {
+        $w.writeArrayHeader(2);
+        $f0.write($w, id);
+        $rt.stringFormatter.write($w, name);
+      }, { returns: $rt.stringFormatter }),
+      items: (box, map, color, small, money, array) => this._tryInvoke(4, ($w) => {
+        $w.writeArrayHeader(6);
+        $f2.write($w, box);
+        $f3.write($w, map);
+        $fmt.ColorFormatter.write($w, color);
+        $rt.byteFormatter.write($w, small);
+        $user0.write($w, money);
+        $f1.write($w, array);
+      }, { returns: $f1 }),
+      invoke: (w, pipeId) => this._tryInvoke(7, ($w) => {
+        $w.writeArrayHeader(2);
+        $rt.int32Formatter.write($w, w);
+        $rt.int32Formatter.write($w, pipeId);
+      }, { returns: $fmt.ItemFormatter }),
+      constructor_: () => this._tryInvoke(8, null),
+      wait: (options) => this._tryInvoke(9, null, { signal: options?.signal, returns: $rt.int64Formatter }),
+      search: (options, $options) => this._tryInvoke(10, ($w) => {
+        $w.writeArrayHeader(1);
+        $rt.stringFormatter.write($w, options);
+      }, { signal: $options?.signal, returns: $rt.int32Formatter }),
+    }));
   }
 }
 

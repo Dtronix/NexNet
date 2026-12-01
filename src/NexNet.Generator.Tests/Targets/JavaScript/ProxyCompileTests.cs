@@ -119,9 +119,11 @@ public class JsProxyCompileTests
     }
 
     private const string Usage = """
-        import { NexusList, NexusDuplexPipe, NexusDuplexChannel, NexusClient, int32Formatter, stringFormatter } from '@dtronix/nexnet';
+        import { NexusList, NexusDuplexPipe, NexusDuplexChannel, NexusClient, NexusSendState, getValueOrThrow, throwIfFailed, int32Formatter, stringFormatter } from '@dtronix/nexnet';
+        import type { NexusResult, NexusSendResult } from '@dtronix/nexnet';
         import { ItemFormatter } from './formatters.js';
         import { ChatClientBinding, ChatClientNexusBase, ChatHandshake, ChatServerProxy, createChatClient } from './ChatServerNexus.js';
+        import type { ChatServerProxyResults } from './ChatServerNexus.js';
         import { Box } from './Box.js';
         import { Color } from './Color.js';
         import { Item } from './Item.js';
@@ -171,6 +173,23 @@ public class JsProxyCompileTests
           // @ts-expect-error the method has no cancellation
           await proxy.ping({ signal: AbortSignal.timeout(1) });
           void [sum, sum2, found, items, waited, names, boxes, scores, Incomplete];
+        }
+
+        // The Try surface (runtime contract §3.11): results narrow on ok, send results have no value.
+        export async function tryUse(proxy: ChatServerProxy): Promise<void> {
+          const results: ChatServerProxyResults = proxy.results;
+          const added: NexusResult<number> = await results.add(1, 2, { signal: AbortSignal.timeout(100) });
+          const sum: number = added.ok ? added.value : getValueOrThrow(added);
+          const code: number | null = added.ok ? null : added.error.code;
+          const pinged: NexusResult<void> = await results.ping();
+          const sent: NexusSendResult = await results.notify('hi');
+          throwIfFailed(sent);
+          const state: number = sent.state === NexusSendState.Sent ? 0 : sent.error.disconnectReason;
+          // @ts-expect-error pipe methods have no Try member
+          await results.upload;
+          // @ts-expect-error a send result has no value
+          void sent.value;
+          void [sum, code, pinged, state];
         }
 
         // J32: a class formatter reads Item | null, yet createChannel gives the NexusDuplexChannel<Item> the proxy takes.

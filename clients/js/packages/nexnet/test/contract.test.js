@@ -24,6 +24,8 @@ const coreExports = [
   'NexusClientPoolConnectionError', 'CoreLogger', 'ConsoleLogger', 'RollingLogger', 'NexusLogBehaviors',
   'NexusLogLevelOrder', 'DefaultReconnectionPolicy', 'DEFAULT_RECONNECT_DELAYS', 'DEFAULT_RECONNECT_REASONS',
   'ReconnectController', 'NexusMetrics', 'Instruments', 'MetricTags', 'METER_NAME', 'diagnostics',
+  // Try surface (§3.11)
+  'NexusResultState', 'NexusSendState', 'getValueOrThrow', 'throwIfFailed',
   // J02
   'NexusSerializationError', 'NexusSerializerOptions', 'boolFormatter', 'sbyteFormatter', 'byteFormatter', 'int16Formatter', 'uint16Formatter', 'int32Formatter', 'uint32Formatter', 'int64Formatter', 'uint64Formatter', 'int64NumberFormatter', 'uint64NumberFormatter', 'float32Formatter', 'float64Formatter', 'halfFormatter', 'charFormatter', 'stringFormatter', 'binFormatter', 'decimalFormatter', 'dateTimeFormatter', 'dateTimeOffsetFormatter', 'timeSpanFormatter', 'dateOnlyFormatter', 'timeOnlyFormatter', 'guidFormatter', 'bigIntegerFormatter', 'uriFormatter', 'versionFormatter', 'rawFormatter', 'int8ArrayFormatter', 'int16ArrayFormatter', 'uint16ArrayFormatter', 'int32ArrayFormatter', 'uint32ArrayFormatter', 'int64ArrayFormatter', 'uint64ArrayFormatter', 'float32ArrayFormatter', 'float64ArrayFormatter', 'charArrayFormatter', 'halfArrayFormatter', 'nullableFormatter', 'arrayFormatter', 'setFormatter', 'mapFormatter', 'keyValuePairFormatter', 'parseGuid', 'guidToBytes', 'guidFromBytes', 'guidToDotNetBytes', 'guidFromDotNetBytes', 'EMPTY_GUID',
 ];

@@ -24,6 +24,7 @@ import { parseSpec, parsePoolOptions } from './spec.js';
 import { FakeClock, TrackingClock, systemClock } from './clock.js';
 import { ClientScripts, SILENT_SCRIPTS, validateSteps, isChannelClosed } from './scripts.js';
 import { toBase64, fromBase64, pattern, Sha256 } from './encoding.js';
+import { tryResultJson } from './results.js';
 
 /** Control protocol version (§4.1). */
 export const PROTOCOL_VERSION = 1;
@@ -541,11 +542,13 @@ class FutureEntry {
    * @param {string} h
    * @param {Scope} scope
    * @param {Promise<unknown>} promise
+   * @param {boolean} [tryResult] True for a `tryInvoke` future: it resolves with the try result object (§6.5.1).
    */
-  constructor(h, scope, promise) {
+  constructor(h, scope, promise, tryResult = false) {
     this.kind = 'future';
     this.h = h;
     this.scope = scope;
+    this.tryResult = tryResult;
     this.done = false;
     this.ok = false;
     /** @type {unknown} */
@@ -1714,12 +1717,14 @@ export class Host {
 
     // Invocations (§6.5).
     op('invoke', (args, ctx) => this.#invoke(args, ctx));
+    op('tryInvoke', (args, ctx) => this.#tryInvoke(args, ctx));
     op('future.await', async (args, ctx) => {
       const entry = this.#lookup(ctx, args.future);
       if (!(entry instanceof FutureEntry)) throw unknownHandle(String(args.future) + ' is not a future.');
       await abortable(entry.settled, ctx.signal);
       this.#release(entry);
       if (!entry.ok) throw entry.error;
+      if (entry.tryResult) return /** @type {Record<string, unknown>} */ (entry.result);
       return { result: entry.result };
     });
     op('future.poll', (args, ctx) => {
@@ -1727,7 +1732,9 @@ export class Host {
       if (!(entry instanceof FutureEntry)) throw unknownHandle(String(args.future) + ' is not a future.');
       if (!entry.done) return { done: false };
       this.#release(entry);
-      return entry.ok ? { done: true, ok: true, result: entry.result } : { done: true, ok: false, error: toWireError(entry.error) };
+      if (!entry.ok) return { done: true, ok: false, error: toWireError(entry.error) };
+      if (entry.tryResult) return { done: true, ok: true, .../** @type {Record<string, unknown>} */ (entry.result) };
+      return { done: true, ok: true, result: entry.result };
     });
     op('token.create', (args, ctx) => {
       const scope = this.#scope(ctx);
@@ -2263,6 +2270,47 @@ export class Host {
       return { future: future.h };
     }
     return tracked.then((result) => ({ result: result ?? null }));
+  }
+
+  /**
+   * `tryInvoke` (§6.5.1): the call through the client's Try surface (`proxy.results`), handed to the runtime before
+   * it returns. Every client outcome is a try result object; only harness errors fail the op.
+   * @param {Record<string, any>} args
+   * @param {Context} ctx
+   * @returns {unknown}
+   */
+  #tryInvoke(args, ctx) {
+    const entry = this.#invoker(ctx, args.h);
+    const methodRef = /** @type {Record<string, unknown>} */ (args.method ?? {});
+    const name = requireString(methodRef.name, 'method.name');
+    const method = entry.exp.method(name);
+    if (!method) throw badRequest('The server nexus has no method ' + name + '.');
+    if (method.pipeKind !== 'None') throw badRequest(name + ' has a pipe or channel parameter, so it has no Try surface.');
+    if (args.pipe !== undefined && args.pipe !== null) throw badRequest('tryInvoke takes no pipe.');
+    const cancel = this.#cancel(ctx, entry, args.cancel);
+    const send = method.returnKind === 'Void';
+    entry.pending++;
+    /** @type {Promise<import('./types.js').TryOutcome>} */
+    let call;
+    try {
+      // A token already canceled is handed over too: the runtime reports Canceled and sends nothing.
+      call = entry.exp.tryInvokeByName(entry.proxy, name, Array.isArray(args.args) ? args.args : [], { signal: cancel.signal });
+    } catch (error) {
+      call = Promise.reject(error);
+    }
+    cancel.start();
+    const tracked = call
+      .then((outcome) => tryResultJson(outcome.result, outcome.value, send))
+      .finally(() => {
+        entry.pending--;
+        cancel.stop();
+      });
+    if (args.detach === true) {
+      const future = new FutureEntry(this.#newHandle('f'), entry.scope, tracked, true);
+      this.#register(entry.scope, future);
+      return { future: future.h };
+    }
+    return tracked;
   }
 
   /**
