@@ -70,6 +70,13 @@ public sealed class InProcClientDriver<TClientNexus, TServerProxy> : IClientUnde
             };
         _invoker = new InProcInvoker(() => _client.Proxy);
 
+        // The client keeps one proxy for its life: the invoker calls it after a disconnect, as a C# caller holding it would.
+        _client.StateChanged += (_, state) =>
+        {
+            if (state == ConnectionState.Connected)
+                _invoker.Remember(() => _client.Proxy);
+        };
+
         var interpreter = new ScriptInterpreter(_signals, _invoker, RunNamedAsync);
         var binder = new InProcScriptBinder(interpreter, () => _lifetime.Token);
 

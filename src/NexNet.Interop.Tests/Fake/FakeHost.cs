@@ -65,6 +65,9 @@ internal sealed class FakeHost : IAsyncDisposable
     /// <summary>The ops received, in order.</summary>
     public ConcurrentQueue<string> Ops { get; } = new();
 
+    /// <summary>The ops received with a copy of their arguments, in order.</summary>
+    public ConcurrentQueue<(string Op, JsonObject Args)> Requests { get; } = new();
+
     /// <summary>Completes with the "exit code" when the host stops.</summary>
     public Task<int> Exited => _exited.Task;
 
@@ -194,6 +197,7 @@ internal sealed class FakeHost : IAsyncDisposable
         var args = request["args"] as JsonObject ?? new JsonObject();
         var timeoutMs = request["timeoutMs"]?.GetValue<int>() ?? 0;
         Ops.Enqueue(op);
+        Requests.Enqueue((op, (JsonObject)args.DeepClone()));
 
         JsonObject response;
         try

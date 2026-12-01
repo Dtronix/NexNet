@@ -123,6 +123,8 @@ internal sealed class FakeRental(FakeScope scope, string handle, FakePool pool, 
                 return Result(Rental.WhenDisconnectedAsync(3600), r => new JsonObject { ["reason"] = r.ToString() });
             case "invoke":
                 return FakeClient.InvokeAsync(scope, _invoker, args);
+            case "tryInvoke":
+                return FakeClient.TryInvokeAsync(scope, _invoker, args);
             default:
                 throw new NotSupportedException("A rented client has no op '" + op + "'.");
         }
