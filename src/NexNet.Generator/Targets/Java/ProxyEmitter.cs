@@ -65,12 +65,26 @@ internal sealed class JavaExportNames
 /// Composed formatters (<c>list(…)</c>) are hoisted into static fields.</item>
 /// <item>Generated types are written fully qualified, runtime types are imported, so no generated type can shadow a
 /// runtime type. A method or accessor named like a <c>ProxyBase</c> member gets a trailing '_'.</item>
+/// <item>The Try surface (runtime contract §3.7): <c>tryCall()</c> returns the proxy's <c>TryProxy</c> inner class,
+/// which has a method per <c>void</c>, <c>ValueTask</c> and <c>ValueTask&lt;T&gt;</c> method (not pipe or channel
+/// methods, not collections) with the same names and parameters, returning <c>CompletableFuture&lt;NexusSendResult&gt;</c>
+/// or <c>CompletableFuture&lt;NexusResult&lt;T&gt;&gt;</c> (<c>tryInvokeVoid</c>, <c>tryInvokeTask</c>, <c>tryInvoke</c>).
+/// A server method or collection named <c>tryCall</c> is NEXNET041 (<see cref="TryAccessor"/>).</item>
 /// </list>
 /// </remarks>
 internal static class ProxyEmitter
 {
     /// <summary>The members of <c>ProxyBase</c> a generated method must not hide or overload.</summary>
-    internal static readonly string[] ReservedMembers = { "invoke", "invokeTask", "invokeVoid", "invokePipe", "invokeChannel", "list" };
+    internal static readonly string[] ReservedMembers =
+    {
+        "invoke", "invokeTask", "invokeVoid", "invokePipe", "invokeChannel", "list", "tryInvoke", "tryInvokeTask", "tryInvokeVoid",
+    };
+
+    /// <summary>The proxy's accessor of the Try surface; a server method or collection with this Java name is NEXNET041.</summary>
+    internal const string TryAccessor = "tryCall";
+
+    /// <summary>The inner class of the Try surface.</summary>
+    internal const string TryClass = "TryProxy";
 
     /// <summary>
     /// The runtime version the generated code targets (<c>NexusRuntime.VERSION</c> major.minor must match): the version
@@ -144,6 +158,29 @@ internal static class ProxyEmitter
             }
         }
     }
+
+    /// <summary>The Java return type of a method's Try surface (runtime contract §3.7).</summary>
+    internal static string TryReturnType(JavaContext context, MethodIr method, Imports imports)
+    {
+        imports.Add("java.util.concurrent.CompletableFuture");
+        if (method.ReturnKind == ReturnKind.Void)
+        {
+            imports.Add("com.dtronix.nexnet.NexusSendResult");
+            return "CompletableFuture<NexusSendResult>";
+        }
+
+        imports.Add("com.dtronix.nexnet.NexusResult");
+        if (method.ReturnKind == ReturnKind.Task || method.ReturnType == null)
+            return "CompletableFuture<NexusResult<Void>>";
+
+        var result = BoxedType(context, method.ReturnType, false);
+        if (result.IndexOf("@Nullable", StringComparison.Ordinal) >= 0)
+            imports.Add("org.jspecify.annotations.Nullable");
+        return "CompletableFuture<NexusResult<" + result + ">>";
+    }
+
+    /// <summary>Whether a method has a Try surface: every method without a pipe or channel parameter.</summary>
+    internal static bool HasTry(MethodIr method) => method.PipeKind == PipeKind.None;
 
     /// <summary>The Java return type of a method.</summary>
     internal static string ReturnType(JavaContext context, MethodIr method, Imports imports)
@@ -294,7 +331,7 @@ internal static class ProxyEmitter
         foreach (var method in api.Methods)
         {
             body.Line();
-            WriteMethod(body, context, api, method, imports, fields);
+            WriteMethod(body, context, api, method, imports, fields, tryView: false);
         }
 
         foreach (var collection in api.Collections)
@@ -319,6 +356,34 @@ internal static class ProxyEmitter
             }
         }
 
+        // The Try surface (runtime contract §3.7).
+        body.Line();
+        JavaSyntax.Javadoc(body, "The non-throwing view of this proxy: its methods return the outcome of a call as a value.",
+            "<p>The futures of the {@link " + TryClass + "} methods never complete exceptionally for a network, remote, send or",
+            "cancellation outcome: they complete with a {@code NexusResult} or {@code NexusSendResult}. Pipe and channel",
+            "methods and collections have no Try method.",
+            "",
+            "@return the view; the same instance on every call");
+        using (body.Block("public " + TryClass + " " + TryAccessor + "()"))
+            body.Line("return tryProxy$;");
+
+        body.Line();
+        JavaSyntax.Javadoc(body, "The Try surface of {@link " + names.Proxy + "}: a method per method of the proxy, with the same name and parameters.",
+            "<p>{@code cancel} on the future of a method with a result cancels the call as on the proxy and completes the",
+            "future with a {@code CANCELED} result; the future of a fire-and-forget method cannot be canceled.");
+        using (body.Block("public final class " + TryClass))
+        {
+            using (body.Block("private " + TryClass + "()"))
+            {
+            }
+
+            foreach (var method in api.Methods.Where(HasTry))
+            {
+                body.Line();
+                WriteMethod(body, context, api, method, imports, fields, tryView: true);
+            }
+        }
+
         if (fields.Any)
             imports.Add("com.dtronix.nexnet.serialization.Formatter");
 
@@ -333,6 +398,8 @@ internal static class ProxyEmitter
         using (w.Block("public final class " + names.Proxy + " extends ProxyBase"))
         {
             fields.Write(w);
+            w.Line("private final " + TryClass + " tryProxy$ = new " + TryClass + "();");
+            w.Line();
             JavaSyntax.Javadoc(w, "Creates the proxy. Called by the runtime.", "@param invoker the session side");
             using (w.Block("public " + names.Proxy + "(ProxyInvoker invoker)"))
                 w.Line("super(invoker);");
@@ -350,18 +417,29 @@ internal static class ProxyEmitter
         _ => "UNSET",
     };
 
-    private static void WriteMethod(CodeWriter w, JavaContext context, InterfaceIr api, MethodIr method, Imports imports, FormatterFields fields)
+    /// <summary>
+    /// Writes a proxy method, or with <paramref name="tryView"/> its Try method (on <c>TryProxy</c>, never for a pipe or
+    /// channel method).
+    /// </summary>
+    private static void WriteMethod(CodeWriter w, JavaContext context, InterfaceIr api, MethodIr method, Imports imports, FormatterFields fields, bool tryView)
     {
         var name = MethodName(context, method.Name, ReservedMembers);
-        var returnType = ReturnType(context, method, imports);
+        var returnType = tryView ? TryReturnType(context, method, imports) : ReturnType(context, method, imports);
         var summary = MethodDoc(method, "Calls " + ClrCode(api.Name + "." + method.Name) + " on the server.");
         var isPipe = method.PipeKind != PipeKind.None;
         var token = isPipe ? null : method.Params.FirstOrDefault(p => p.Kind == ParamKind.CancellationToken);
 
         string Declare(IEnumerable<ParamIr> ps) => string.Join(", ", ps.Select(p => ParamType(context, method, p, imports) + " " + ParamName(context, p)));
-        var returnTag = method.ReturnKind == ReturnKind.Void && !isPipe
-            ? Array.Empty<string>()
-            : new[] { isPipe ? "@return a future that completes when the invocation is sent" : "@return a future of the server method's completion" };
+        var returnTag = tryView
+            ? new[]
+            {
+                method.ReturnKind == ReturnKind.Void
+                    ? "@return a future of the send result, complete once the invocation is written or has failed"
+                    : "@return a future of the call's result; it never completes exceptionally",
+            }
+            : method.ReturnKind == ReturnKind.Void && !isPipe
+                ? Array.Empty<string>()
+                : new[] { isPipe ? "@return a future that completes when the invocation is sent" : "@return a future of the server method's completion" };
 
         if (token != null)
         {
@@ -404,6 +482,24 @@ internal static class ProxyEmitter
             }
 
             var arguments = ArgumentWriter(w, context, method, fields, imports);
+            if (tryView)
+            {
+                switch (method.ReturnKind)
+                {
+                    case ReturnKind.Void:
+                        w.Line("return tryInvokeVoid(" + id + ", " + arguments + ");");
+                        break;
+                    case ReturnKind.Task:
+                        w.Line("return tryInvokeTask(" + id + ", " + arguments + ", " + tokenArg + ");");
+                        break;
+                    default:
+                        w.Line("return tryInvoke(" + id + ", " + arguments + ", " + fields.For(method.ReturnType!) + ", " + tokenArg + ");");
+                        break;
+                }
+
+                return;
+            }
+
             switch (method.ReturnKind)
             {
                 case ReturnKind.Void:

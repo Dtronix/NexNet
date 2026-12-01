@@ -328,6 +328,8 @@ final class InteropHost {
 
             case "invoke":
                 return driven(scope, args).invoke(args);
+            case "tryInvoke":
+                return driven(scope, args).tryInvoke(args);
             case "future.await": {
                 String handle = args.str("future");
                 FutureEntry future = scope.get(handle, FutureEntry.class);
@@ -336,6 +338,8 @@ final class InteropHost {
                     scope.remove(handle);
                     if (e != null) {
                         result.completeExceptionally(e);
+                    } else if (future.tryResult) {
+                        result.complete(Driven.tryResultObject(v));
                     } else {
                         result.complete(Protocol.map("result", v));
                     }
@@ -350,7 +354,13 @@ final class InteropHost {
                 }
                 scope.remove(handle);
                 try {
-                    return done(Protocol.map("done", true, "ok", true, "result", future.future.join()));
+                    Object value = future.future.join();
+                    if (future.tryResult) {
+                        Map<String, Object> polled = Protocol.map("done", true, "ok", true);
+                        polled.putAll(Driven.tryResultObject(value));
+                        return done(polled);
+                    }
+                    return done(Protocol.map("done", true, "ok", true, "result", value));
                 } catch (RuntimeException e) {
                     return done(Protocol.map("done", true, "ok", false, "error", Errors.toError(e)));
                 }

@@ -1,6 +1,8 @@
 package com.dtronix.nexnet.spi;
 
 import com.dtronix.nexnet.CancellationToken;
+import com.dtronix.nexnet.NexusResult;
+import com.dtronix.nexnet.NexusSendResult;
 import com.dtronix.nexnet.collections.NexusCollectionMode;
 import com.dtronix.nexnet.collections.NexusList;
 import com.dtronix.nexnet.pipes.NexusDuplexChannel;
@@ -45,6 +47,39 @@ public interface ProxyInvoker {
      * @param arguments the argument writer
      */
     void invokeVoid(int methodId, ArgumentWriter arguments);
+
+    /**
+     * See {@link ProxyBase#tryInvoke(int, ArgumentWriter, Formatter, CancellationToken)}.
+     *
+     * @param methodId the method id
+     * @param arguments the argument writer
+     * @param result the result formatter
+     * @param cancellationToken the token, or null
+     * @param <R> the result type
+     * @return the future of the result, which never completes exceptionally
+     */
+    <R> CompletableFuture<NexusResult<R>> tryInvoke(int methodId, ArgumentWriter arguments, Formatter<R> result,
+                                                    @Nullable CancellationToken cancellationToken);
+
+    /**
+     * See {@link ProxyBase#tryInvokeTask(int, ArgumentWriter, CancellationToken)}.
+     *
+     * @param methodId the method id
+     * @param arguments the argument writer
+     * @param cancellationToken the token, or null
+     * @return the future of the result, which never completes exceptionally
+     */
+    CompletableFuture<NexusResult<Void>> tryInvokeTask(int methodId, ArgumentWriter arguments,
+                                                       @Nullable CancellationToken cancellationToken);
+
+    /**
+     * See {@link ProxyBase#tryInvokeVoid(int, ArgumentWriter)}.
+     *
+     * @param methodId the method id
+     * @param arguments the argument writer
+     * @return the future of the send result, which never completes exceptionally
+     */
+    CompletableFuture<NexusSendResult> tryInvokeVoid(int methodId, ArgumentWriter arguments);
 
     /**
      * See {@link ProxyBase#invokePipe(int, NexusDuplexPipe, PipeArgumentWriter)}.

@@ -206,6 +206,9 @@ public class JavaScaffoldingCompileTests
 package k11.runner;
 
 import com.dtronix.nexnet.CancellationToken;
+import com.dtronix.nexnet.NexusResult;
+import com.dtronix.nexnet.NexusResultHooks;
+import com.dtronix.nexnet.NexusSendResult;
 import com.dtronix.nexnet.client.ClientConfig;
 import com.dtronix.nexnet.client.NexusClient;
 import com.dtronix.nexnet.collections.NexusCollectionMode;
@@ -309,6 +312,8 @@ public final class Runner {
                 echoCount++;
                 Object result = InteropScaffolding.INSTANCE.invokeByName(PROXY, echo.name(), A(value), null, CancellationToken.NONE).join();
                 check(Objects.equals(value, result), id + ": " + echo.name() + " returned " + result);
+                ScaffoldingExport.TryOutcome outcome = InteropScaffolding.INSTANCE.tryInvokeByName(PROXY, echo.name(), A(value), CancellationToken.NONE).join();
+                check(outcome.stateCode() == 0 && Objects.equals(value, outcome.value()), id + ": try " + echo.name() + " returned " + outcome);
             }
         } catch (RuntimeException e) {
             check(false, id + ": " + e);
@@ -334,6 +339,27 @@ public final class Runner {
 
         @Override
         public void invokeVoid(int methodId, ArgumentWriter arguments) {
+        }
+
+        @Override
+        public <R> CompletableFuture<NexusResult<R>> tryInvoke(int methodId, ArgumentWriter arguments, Formatter<R> result,
+                                                               CancellationToken cancellationToken) {
+            R value = invoke(methodId, arguments, result, cancellationToken).join();
+            return CompletableFuture.completedFuture(NexusResultHooks.result(0, value, null, null, null, -1, -1, null,
+                com.dtronix.nexnet.DisconnectReason.NONE, 0));
+        }
+
+        @Override
+        public CompletableFuture<NexusResult<Void>> tryInvokeTask(int methodId, ArgumentWriter arguments,
+                                                                  CancellationToken cancellationToken) {
+            return CompletableFuture.completedFuture(NexusResultHooks.result(0, null, null, null, null, -1, -1, null,
+                com.dtronix.nexnet.DisconnectReason.NONE, 0));
+        }
+
+        @Override
+        public CompletableFuture<NexusSendResult> tryInvokeVoid(int methodId, ArgumentWriter arguments) {
+            return CompletableFuture.completedFuture(NexusResultHooks.sendResult(0, -1, -1, null,
+                com.dtronix.nexnet.DisconnectReason.NONE));
         }
 
         @Override

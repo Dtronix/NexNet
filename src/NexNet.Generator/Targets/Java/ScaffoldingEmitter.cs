@@ -31,7 +31,8 @@ internal sealed class ScaffoldingNames
 /// <c>onConnected</c>/<c>onDisconnected</c>) hands its typed-JSON arguments to a <c>ScriptHost</c>, which runs the slot's
 /// script, and converts the typed-JSON result back.</item>
 /// <item><c>&lt;Stem&gt;Scaffolding extends ScaffoldingExport</c>: <c>invokeByName(proxy, method, args, pipe, token)</c>
-/// with typed-JSON arguments and result, collections by name, method/collection/slot tables and client factories.</item>
+/// with typed-JSON arguments and result, <c>tryInvokeByName(proxy, method, args, token)</c> through the proxy's Try
+/// surface (a <c>TryOutcome</c>), collections by name, method/collection/slot tables and client factories.</item>
 /// <item><c>TestCodecs</c>: a <c>TypedCodec</c> per type the exports use (typed JSON ↔ Java values through the generated
 /// formatters), the declared type schemas, and <c>forType(expression)</c> for channel item types.</item>
 /// <item><c>Scaffolding</c>: <c>SCHEMA_HASH</c> (the lower-case hex SHA-256 of the <c>nexnet-ir.json</c> bytes, control
@@ -282,6 +283,26 @@ internal static class ScaffoldingEmitter
 
             w.Line();
             w.Line("@Override");
+            w.Line("public CompletableFuture<TryOutcome> tryInvokeByName(" + proxy + " proxy, String method, List<@Nullable Object> arguments,");
+            w.Line("                                                     CancellationToken cancellationToken) {");
+            w.Indent();
+            using (w.Block("switch (method)"))
+            {
+                foreach (var method in server.Methods)
+                {
+                    using (w.Block("case " + JavaSyntax.StringLiteral(method.Name) + ":"))
+                        WriteTryInvokeCase(w, context, method, codecs);
+                }
+
+                w.Line("default:");
+                w.Indent().Line("throw unknown(\"method\", method, toString());").Unindent();
+            }
+
+            w.Unindent();
+            w.Line("}");
+
+            w.Line();
+            w.Line("@Override");
             using (w.Block("public NexusList<?> list(" + proxy + " proxy, String collection)"))
             {
                 using (w.Block("switch (collection)"))
@@ -329,6 +350,40 @@ internal static class ScaffoldingEmitter
                 break;
             default:
                 w.Line("return " + call + ".thenApply(" + codecs.For(method.ReturnType!) + "::toJson);");
+                break;
+        }
+    }
+
+    /// <summary>One case of <c>tryInvokeByName</c>: the proxy's Try method, or an error for a pipe or channel method.</summary>
+    private static void WriteTryInvokeCase(CodeWriter w, JavaContext context, MethodIr method, CodecTable codecs)
+    {
+        if (!ProxyEmitter.HasTry(method))
+        {
+            w.Line("throw noTry(method);");
+            return;
+        }
+
+        var values = ProxyEmitter.WireOrder(method).Where(p => p.Param.Kind == ParamKind.Value).Select(p => p.Param).ToList();
+        w.Line("expectArguments(method, arguments, " + JavaSyntax.Int(values.Count) + ");");
+
+        var args = method.Params.Select(p => p.Kind switch
+        {
+            ParamKind.CancellationToken => "cancellationToken",
+            _ => codecs.For(ProxyEmitter.Value(p)) + ".fromJson(arguments.get(" + JavaSyntax.Int(values.IndexOf(p)) + "))",
+        });
+        var call = "proxy." + ProxyEmitter.TryAccessor + "()." + ProxyEmitter.MethodName(context, method.Name, ProxyEmitter.ReservedMembers)
+                   + "(" + string.Join(", ", args) + ")";
+
+        switch (ReturnKindName(method))
+        {
+            case "VOID":
+                w.Line("return " + call + ".thenApply(TryOutcome::ofSend);");
+                break;
+            case "TASK":
+                w.Line("return " + call + ".thenApply(TryOutcome::ofTask);");
+                break;
+            default:
+                w.Line("return " + call + ".thenApply(result$ -> TryOutcome.of(result$, " + codecs.For(method.ReturnType!) + "::toJson));");
                 break;
         }
     }
