@@ -9,6 +9,7 @@ export { parseGuid, guidToBytes, guidFromBytes, guidToDotNetBytes, guidFromDotNe
 export { DateTimeKind, NexusDecimal, NexusDateTime, NexusDateTimeOffset, NexusTimeSpan, NexusDateOnly, NexusTimeOnly, NexusVersion, NexusVersion as Version, tuple, } from './contract/values.js';
 export { ConnectionState, ConnectionResultState, DisconnectReason, RemoteExceptionDetail, NexusCollectionState, } from './contract/enums.js';
 export { NexusError, NexusTransportError, NexusRemoteInvocationError, NexusUnauthorizedError, NexusBusyError, NexusMessageTooLargeError, cancellationError, isCancellationError, } from './contract/errors.js';
+export { NexusResultState, NexusSendState, getValueOrThrow, throwIfFailed } from './contract/results.js';
 export { TransportKinds } from './contract/config.js';
 export { NexusClient } from './contract/client.js';
 export { ProxyBase } from './contract/proxy.js';
@@ -47,6 +48,11 @@ export type PipeArgumentsWriter = import('./contract/proxy.js').PipeArgumentsWri
 export type ClientContext<TProxy extends import('./contract/proxy.js').ProxyBase> = import('./contract/nexus.js').ClientContext<TProxy>;
 export type DispatchContext = import('./contract/nexus.js').DispatchContext;
 export type NexusClientPoolConfig = import('./contract/pool.js').NexusClientPoolConfig;
+export type NexusCallError = import('./contract/results.js').NexusCallError;
+export type NexusSendResult = import('./contract/results.js').NexusSendResult;
+export type NexusResultStateValue = import('./contract/results.js').NexusResultStateValue;
+export type NexusSendStateValue = import('./contract/results.js').NexusSendStateValue;
+export type NexusResult<T> = import('./contract/results.js').NexusResult<T>;
 /**
  * @template T
  * @typedef {import('./contract/codec.js').Formatter<T>} Formatter
@@ -81,3 +87,11 @@ export type NexusClientPoolConfig = import('./contract/pool.js').NexusClientPool
  */
 /** @typedef {import('./contract/nexus.js').DispatchContext} DispatchContext */
 /** @typedef {import('./contract/pool.js').NexusClientPoolConfig} NexusClientPoolConfig */
+/** @typedef {import('./contract/results.js').NexusCallError} NexusCallError */
+/** @typedef {import('./contract/results.js').NexusSendResult} NexusSendResult */
+/** @typedef {import('./contract/results.js').NexusResultStateValue} NexusResultStateValue */
+/** @typedef {import('./contract/results.js').NexusSendStateValue} NexusSendStateValue */
+/**
+ * @template T
+ * @typedef {import('./contract/results.js').NexusResult<T>} NexusResult
+ */

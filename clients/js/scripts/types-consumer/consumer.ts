@@ -42,3 +42,18 @@ export type Checks = [
 const nodeFactories: Partial<Record<TransportKind, TransportFactory>> = NodeEntryClient.transports;
 const defaultFactories: Partial<Record<TransportKind, TransportFactory>> = NexusClient.transports;
 export { nodeFactories, defaultFactories };
+
+// The Try surface (runtime contract §3.11): results narrow on `ok` or `state`, and the helpers keep the value type.
+import { NexusResultState, getValueOrThrow, throwIfFailed } from '@dtronix/nexnet';
+import type { NexusCallError, NexusResult, NexusSendResult } from '@dtronix/nexnet';
+
+export function readResult(result: NexusResult<number>): number {
+  if (result.ok) return result.value;
+  const error: Readonly<NexusCallError> = result.error;
+  return result.state === NexusResultState.RemoteError ? error.code ?? -1 : getValueOrThrow(result);
+}
+
+export function readSend(result: NexusSendResult): void {
+  if (!result.ok && result.state === 4) void result.error.disconnectReason;
+  throwIfFailed(result);
+}

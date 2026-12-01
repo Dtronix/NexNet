@@ -14,6 +14,7 @@ internal sealed class JsExportNames
     {
         Handshake = stem + "Handshake";
         Proxy = stem + "ServerProxy";
+        ProxyResults = Proxy + "Results";
         ClientNexusBase = stem + "ClientNexusBase";
         Binding = stem + "ClientBinding";
         Factory = "create" + stem + "Client";
@@ -25,6 +26,12 @@ internal sealed class JsExportNames
     /// <summary><c>&lt;Stem&gt;ServerProxy</c>: the server proxy class.</summary>
     public string Proxy { get; }
 
+    /// <summary>
+    /// <c>&lt;Stem&gt;ServerProxyResults</c>: the declarations' interface of the proxy's Try surface (the <c>results</c>
+    /// getter, runtime contract §3.11).
+    /// </summary>
+    public string ProxyResults { get; }
+
     /// <summary><c>&lt;Stem&gt;ClientNexusBase</c>: the base class of the user's client nexus.</summary>
     public string ClientNexusBase { get; }
 
@@ -35,7 +42,7 @@ internal sealed class JsExportNames
     public string Factory { get; }
 
     /// <summary>Every name the module exports.</summary>
-    public IEnumerable<string> All => new[] { Handshake, Proxy, ClientNexusBase, Binding, Factory };
+    public IEnumerable<string> All => new[] { Handshake, Proxy, ProxyResults, ClientNexusBase, Binding, Factory };
 
     public static JsExportNames Of(ExportIr export) => new(Stem(export.Name));
 
@@ -69,12 +76,23 @@ internal sealed class JsExportNames
 /// for primitive numeric items, the formatter of the C# <c>T[]</c> (ext 78 or bin).</item>
 /// <item>The JavaScript module imports only <c>$</c>-prefixed names (<c>$rt</c>, <c>$fmt</c>, <c>$user&lt;n&gt;</c>), which no
 /// C# name maps to. A method named like a base class member gets a trailing '_'.</item>
+/// <item>The getter <c>results</c> is the Try surface (runtime contract §3.11): a frozen object, created on first read,
+/// with an arrow function per method without a pipe or channel parameter that calls <c>_tryInvoke</c> (<c>ValueTask</c>,
+/// <c>ValueTask&lt;T&gt;</c>) or <c>_tryInvokeVoid</c> (<c>void</c>). The declarations type it as
+/// <c>&lt;Stem&gt;ServerProxyResults</c>. A method or collection named <c>results</c> is NEXNET041
+/// (<see cref="JavaScriptTarget"/>).</item>
 /// </list>
 /// </remarks>
 internal static class JsProxyEmitter
 {
     /// <summary>The members of <c>ProxyBase</c> a generated method or getter must not hide.</summary>
-    internal static readonly string[] ReservedMembers = { "_session", "_invoke", "_invokeVoid", "_invokePipe", "_invokeChannel", "_collection" };
+    internal static readonly string[] ReservedMembers = { "_session", "_invoke", "_invokeVoid", "_invokePipe", "_invokeChannel", "_collection", "_tryInvoke", "_tryInvokeVoid" };
+
+    /// <summary>The getter of the Try surface on the generated proxy; a method or collection of that name is NEXNET041.</summary>
+    internal const string ResultsMember = "results";
+
+    /// <summary>True for a method that has a member on the Try surface: one without a pipe or channel parameter.</summary>
+    internal static bool HasTryMember(MethodIr method) => method.PipeKind == PipeKind.None;
 
     /// <summary>The namespace the export module imports the generated formatter module under.</summary>
     internal const string Fmt = "$fmt";
@@ -319,6 +337,10 @@ internal static class JsProxyEmitter
                     w.Line("return this._collection(" + JsSyntax.Int(collection.Id) + ", " + formatters.For(collection.Item) + ", { " + options + " });");
                 }
             }
+
+            if (!first)
+                w.Line();
+            WriteResultsJs(w, context, export, names, formatters);
         }
     }
 
@@ -347,25 +369,82 @@ internal static class JsProxyEmitter
                 return;
             }
 
-            var tail = new List<string>();
-            if (signal != null)
-                tail.Add(signal);
+            WriteCall(w, context, method, formatters, method.ReturnKind == ReturnKind.Void ? "this._invokeVoid(" : "return this._invoke(", ";");
+        }
+    }
+
+    /// <summary>
+    /// Writes the call of a method without a pipe or channel parameter: <paramref name="start"/> (up to the open
+    /// parenthesis of the <c>ProxyBase</c> member), the method id, the arguments writer (or <c>null</c>), the options
+    /// (<c>signal</c> and <c>returns</c>, not for <c>void</c>), then <paramref name="end"/>.
+    /// </summary>
+    private static void WriteCall(CodeWriter w, JsContext context, MethodIr method, Formatters formatters, string start, string end)
+    {
+        var id = JsSyntax.Int(method.Id);
+        var tail = new List<string>();
+        if (method.ReturnKind != ReturnKind.Void)
+        {
+            if (method.HasCancellation)
+                tail.Add("signal: " + OptionsName(context, method) + "?.signal");
             if (method.ReturnKind == ReturnKind.TaskOf && method.ReturnType != null)
                 tail.Add("returns: " + formatters.For(method.ReturnType));
-            var after = tail.Count == 0 || method.ReturnKind == ReturnKind.Void ? ")" : ", { " + string.Join(", ", tail) + " })";
-            var prefix = method.ReturnKind == ReturnKind.Void ? "this._invokeVoid(" : "return this._invoke(";
+        }
 
-            if (method.SerializedCount == 0)
+        var after = tail.Count == 0 ? ")" : ", { " + string.Join(", ", tail) + " })";
+        if (method.SerializedCount == 0)
+        {
+            w.Line(start + id + ", null" + after + end);
+            return;
+        }
+
+        w.Line(start + id + ", ($w) => {");
+        w.Indent();
+        WriteArguments(w, context, method, formatters, null);
+        w.Unindent();
+        w.Line("}" + after + end);
+    }
+
+    /// <summary>The parameters a proxy method declares, by name, the trailing options included.</summary>
+    private static List<string> ProxyParamNames(JsContext context, MethodIr method)
+    {
+        var parameters = ProxyParams(method).Select(p => ParamName(context, p)).ToList();
+        if (method.HasCancellation)
+            parameters.Add(OptionsName(context, method));
+        return parameters;
+    }
+
+    private static string ResultsSummary(JsExportNames names)
+        => "The Try surface of " + JsSyntax.Code(names.Proxy) + ": the same calls, resolving with their outcome as a "
+           + JsSyntax.Code("NexusResult") + " (" + JsSyntax.Code("NexusSendResult") + " for fire-and-forget methods) instead of rejecting.";
+
+    private static string ResultsRemarks
+        => "The promises never reject for a network, remote, send or cancellation outcome. Methods with a pipe or channel parameter have no member. "
+           + "The same frozen object is returned every time.";
+
+    private static void WriteResultsJs(CodeWriter w, JsContext context, ExportIr export, JsExportNames names, Formatters formatters)
+    {
+        var methods = export.ServerApi.Methods.Where(HasTryMember).ToList();
+        w.Line("/** The Try surface, created on first read. */");
+        w.Line("#" + ResultsMember + ";");
+        w.Line();
+        JsSyntax.Doc(w, ResultsSummary(names), ResultsRemarks);
+        using (w.Block("get " + ResultsMember + "()"))
+        {
+            if (methods.Count == 0)
             {
-                w.Line(prefix + id + ", null" + after + ";");
+                w.Line("return (this.#" + ResultsMember + " ??= Object.freeze({}));");
                 return;
             }
 
-            w.Line(prefix + id + ", ($w) => {");
-            w.Indent();
-            WriteArguments(w, context, method, formatters, null);
-            w.Unindent();
-            w.Line("}" + after + ";");
+            w.Line("return (this.#" + ResultsMember + " ??= Object.freeze({").Indent();
+            foreach (var method in methods)
+            {
+                var start = MethodName(context, method.Name, ReservedMembers) + ": (" + string.Join(", ", ProxyParamNames(context, method)) + ") => "
+                            + (method.ReturnKind == ReturnKind.Void ? "this._tryInvokeVoid(" : "this._tryInvoke(");
+                WriteCall(w, context, method, formatters, start, ",");
+            }
+
+            w.Unindent().Line("}));");
         }
     }
 
@@ -390,14 +469,11 @@ internal static class JsProxyEmitter
             foreach (var method in api.Methods)
             {
                 var name = MethodName(context, method.Name, ReservedMembers);
-                var parameters = ProxyParams(method).Select(p => ParamName(context, p) + ": "
-                    + (p.Kind == ParamKind.Value ? TsType(context, Value(p)) : PipeTsType(context, method, p))).ToList();
+                var parameters = DtsParams(context, method);
                 var tags = new List<string>();
                 if (method.HasCancellation)
                 {
-                    var options = OptionsName(context, method);
-                    parameters.Add(options + "?: { signal?: AbortSignal }");
-                    tags.Add("@param " + options + " " + JsSyntax.Code("signal") + " cancels the call: before it is sent the call rejects with "
+                    tags.Add("@param " + OptionsName(context, method) + " " + JsSyntax.Code("signal") + " cancels the call: before it is sent the call rejects with "
                              + JsSyntax.Code("AbortError") + " and nothing is sent; after it, the server method is canceled.");
                 }
 
@@ -426,7 +502,50 @@ internal static class JsProxyEmitter
                 CollectionDoc(w, api, collection);
                 w.Line("get " + MethodName(context, collection.Name, ReservedMembers) + "(): " + JsSyntax.Rt + ".NexusList<" + TsType(context, collection.Item) + ">;");
             }
+
+            JsSyntax.Doc(w, ResultsSummary(names), ResultsRemarks);
+            w.Line("readonly " + ResultsMember + ": " + names.ProxyResults + ";");
         }
+
+        w.Line();
+        JsSyntax.Doc(w, ResultsSummary(names), "The type of " + JsSyntax.Code("proxy." + ResultsMember) + ". " + ResultsRemarks);
+        using (w.Block("export interface " + names.ProxyResults))
+        {
+            foreach (var method in api.Methods.Where(HasTryMember))
+            {
+                var tags = new List<string>();
+                if (method.HasCancellation)
+                {
+                    tags.Add("@param " + OptionsName(context, method) + " " + JsSyntax.Code("signal") + " cancels the call as it does the proxy method's; the result is then "
+                             + JsSyntax.Code("Canceled") + " with " + JsSyntax.Code("signal.reason") + " as " + JsSyntax.Code("error.cause") + ".");
+                }
+
+                string returns;
+                if (method.ReturnKind == ReturnKind.Void)
+                {
+                    returns = JsSyntax.Rt + ".NexusSendResult";
+                    tags.Add("@returns Resolves with " + JsSyntax.Code("Sent") + " once the invocation is handed to the session, or with why it was not; never rejects.");
+                }
+                else
+                {
+                    returns = JsSyntax.Rt + ".NexusResult<" + (method.ReturnKind == ReturnKind.TaskOf && method.ReturnType != null ? TsType(context, method.ReturnType) : "void") + ">";
+                    tags.Add("@returns Resolves with the outcome of the call" + (method.ReturnKind == ReturnKind.TaskOf ? " and its result" : "") + "; never rejects.");
+                }
+
+                JsSyntax.Doc(w, method.Docs ?? "Calls " + JsSyntax.Code(api.Name + "." + method.Name) + " on the server.", string.Join("\n", tags));
+                w.Line(MethodName(context, method.Name, ReservedMembers) + "(" + string.Join(", ", DtsParams(context, method)) + "): Promise<" + returns + ">;");
+            }
+        }
+    }
+
+    /// <summary>The parameters of a proxy method in the declarations, with their types; the options last.</summary>
+    private static List<string> DtsParams(JsContext context, MethodIr method)
+    {
+        var parameters = ProxyParams(method).Select(p => ParamName(context, p) + ": "
+            + (p.Kind == ParamKind.Value ? TsType(context, Value(p)) : PipeTsType(context, method, p))).ToList();
+        if (method.HasCancellation)
+            parameters.Add(OptionsName(context, method) + "?: { signal?: AbortSignal }");
+        return parameters;
     }
 
     /// <summary>The <c>NexusCollectionMode</c> member of a mode.</summary>

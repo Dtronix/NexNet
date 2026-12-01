@@ -601,6 +601,26 @@ export declare class FeatServerProxy extends $rt.ProxyBase {
    * @returns The server method's completion and result.
    */
   echo(value: Everything): Promise<Everything>;
+  /**
+   * The Try surface of `FeatServerProxy`: the same calls, resolving with their outcome as a `NexusResult` (`NexusSendResult` for fire-and-forget methods) instead of rejecting.
+   *
+   * The promises never reject for a network, remote, send or cancellation outcome. Methods with a pipe or channel parameter have no member. The same frozen object is returned every time.
+   */
+  readonly results: FeatServerProxyResults;
+}
+
+/**
+ * The Try surface of `FeatServerProxy`: the same calls, resolving with their outcome as a `NexusResult` (`NexusSendResult` for fire-and-forget methods) instead of rejecting.
+ *
+ * The type of `proxy.results`. The promises never reject for a network, remote, send or cancellation outcome. Methods with a pipe or channel parameter have no member. The same frozen object is returned every time.
+ */
+export interface FeatServerProxyResults {
+  /**
+   * Calls `IFeatServer.Echo` on the server.
+   *
+   * @returns Resolves with the outcome of the call and its result; never rejects.
+   */
+  echo(value: Everything): Promise<$rt.NexusResult<Everything>>;
 }
 
 /**
@@ -659,6 +679,23 @@ export class FeatServerProxy extends $rt.ProxyBase {
       $w.writeArrayHeader(1);
       $fmt.EverythingFormatter.write($w, value);
     }, { returns: $fmt.EverythingFormatter });
+  }
+
+  /** The Try surface, created on first read. */
+  #results;
+
+  /**
+   * The Try surface of `FeatServerProxy`: the same calls, resolving with their outcome as a `NexusResult` (`NexusSendResult` for fire-and-forget methods) instead of rejecting.
+   *
+   * The promises never reject for a network, remote, send or cancellation outcome. Methods with a pipe or channel parameter have no member. The same frozen object is returned every time.
+   */
+  get results() {
+    return (this.#results ??= Object.freeze({
+      echo: (value) => this._tryInvoke(0, ($w) => {
+        $w.writeArrayHeader(1);
+        $fmt.EverythingFormatter.write($w, value);
+      }, { returns: $fmt.EverythingFormatter }),
+    }));
   }
 }
 

@@ -14,10 +14,6 @@ import {
   NexusBusyError,
   NexusError,
   NexusMessageTooLargeError,
-  NexusRemoteInvocationError,
-  NexusTransportError,
-  NexusUnauthorizedError,
-  cancellationError,
   isCancellationError,
 } from '../contract/errors.js';
 import { notImplemented } from '../contract/internal.js';
@@ -42,6 +38,19 @@ import {
   encodeRemoteErrorDetail,
   tryReadRemoteErrorDetail,
 } from './messages.js';
+import {
+  SENT,
+  UNAUTHORIZED,
+  canceledResult,
+  disconnectedResult,
+  failureError,
+  localFailureResult,
+  notConnectedResult,
+  remoteErrorResult,
+  succeeded,
+  tooLargeError,
+  tooLargeResult,
+} from './results.js';
 import { SessionBudget } from './SessionBudget.js';
 import { MetricTags } from '../metrics/instruments.js';
 
@@ -106,14 +115,24 @@ function abortTags(inbound, reason) {
 
 /**
  * @typedef {object} OutboundCall
+ * @property {number} methodId
  * @property {boolean} expectResult False for IgnoreReturn invocations.
  * @property {AbortSignal | undefined} signal
+ * @property {import('../contract/codec.js').Formatter<any> | undefined} returns Reads the result value; undefined for
+ *   none (the call then completes with undefined).
+ * @property {boolean} tryMode True for a Try call: it resolves with its result and never rejects.
  * @property {'waiting' | 'sending' | 'sent'} phase
  * @property {number} id The reserved invocation ID, or -1.
  * @property {boolean} settled
- * @property {(value: Uint8Array | null) => void} resolve
+ * @property {(value: unknown) => void} resolve
  * @property {(error: unknown) => void} reject
  * @property {(() => void) | null} onAbort
+ */
+
+/**
+ * How {@link InvocationManager#invoke} reports the outcome: `'throw'` resolves with the value and rejects with the
+ * error (the methods of runtime contract §3.4), `'try'` resolves with the result (§3.11) and never rejects.
+ * @typedef {'throw' | 'try'} InvokeMode
  */
 
 /**
@@ -395,28 +414,32 @@ export class InvocationManager {
   }
 
   /**
-   * Sends an invocation. With `expectResult` it resolves with the result value (the embedded MessagePack, or null when
-   * the result carries none); without, it is an IgnoreReturn invocation that resolves once sent.
+   * Sends an invocation. With `expectResult` it completes with the result value, read with `returns` (undefined
+   * without `returns`); without, it is an IgnoreReturn invocation that completes once sent.
    *
-   * Waits in FIFO order for invocation credit. A cancel before send rejects with the cancellation error and sends
-   * nothing; a cancel after send (result calls only) rejects at once, sends `InvocationCancellation` and consumes the
-   * late result (§4.5).
+   * Waits in FIFO order for invocation credit. A cancel before send fails the call and sends nothing; a cancel after
+   * send (result calls only) fails it at once, sends `InvocationCancellation` and consumes the late result (§4.5).
+   *
+   * The outcome is computed once, where the call settles, as a value or a failure result (`./results.js`). In `'throw'`
+   * mode the promise resolves with the value or rejects with the failure's error; in `'try'` mode it resolves with the
+   * result (`NexusResult`, or `NexusSendResult` without `expectResult`) and never rejects.
    *
    * @param {number} methodId
    * @param {Uint8Array | null} args The serialized arguments array; null for none.
-   * @param {{ signal?: AbortSignal, flags?: number, expectResult: boolean }} options
-   * @returns {Promise<Uint8Array | null>}
+   * @param {{ signal?: AbortSignal, flags?: number, expectResult: boolean, returns?: import('../contract/codec.js').Formatter<any>, mode?: InvokeMode }} options
+   * @returns {Promise<any>}
    */
-  invoke(methodId, args, { signal, flags = 0, expectResult }) {
-    if (signal?.aborted) return Promise.reject(cancellationError(signal));
-    if (!this.isConnected) return Promise.reject(this.#notConnected());
+  invoke(methodId, args, { signal, flags = 0, expectResult, returns, mode = 'throw' }) {
+    const tryMode = mode === 'try';
+    if (signal?.aborted) return settled(tryMode, canceledResult(signal));
+    if (!this.isConnected) return settled(tryMode, notConnectedResult(this.#session.disconnectReason));
     const sendMax = this.#session.sendMaxMessageSize;
-    if ((args?.length ?? 0) > sendMax) return Promise.reject(tooLarge(args?.length ?? 0, sendMax));
+    if ((args?.length ?? 0) > sendMax) return settled(tryMode, tooLargeResult(args?.length ?? 0, sendMax));
     this.#ensureCredits();
 
     return new Promise((resolve, reject) => {
       /** @type {OutboundCall} */
-      const call = { expectResult, signal, phase: 'waiting', id: -1, settled: false, resolve, reject, onAbort: null };
+      const call = { methodId, expectResult, signal, returns, tryMode, phase: 'waiting', id: -1, settled: false, resolve, reject, onAbort: null };
       this.#calls.add(call);
       countInvocation('pendingInvocations', 1);
       if (expectResult && signal) {
@@ -430,9 +453,10 @@ export class InvocationManager {
       this.#gate.wait(signal).then(
         (acquired) => {
           if (acquired) this.#sendCall(call, methodId, args, flags);
-          else this.#settle(call, false, this.#sessionEnded());
+          else this.#settle(call, disconnectedResult(this.#session.disconnectReason));
         },
-        (error) => this.#settle(call, false, error),
+        // The wait rejects only when the signal aborts.
+        () => this.#settle(call, canceledResult(signal)),
       );
     });
   }
@@ -446,7 +470,7 @@ export class InvocationManager {
   #sendCall(call, methodId, args, flags) {
     if (call.settled || this.#closed) {
       if (!this.#closed) this.#gate.release(1); // Taken for nothing: nothing was sent.
-      this.#settle(call, false, this.#sessionEnded());
+      this.#settle(call, disconnectedResult(this.#session.disconnectReason));
       return;
     }
     const argLength = args?.length ?? 0;
@@ -455,7 +479,7 @@ export class InvocationManager {
       if (call.expectResult || argLength > MAX_ARGUMENT_SIZE) call.id = this.#reserveId(call);
     } catch (error) {
       this.#gate.release(1);
-      this.#settle(call, false, error);
+      this.#settle(call, localFailureResult(error));
       return;
     }
     const wireFlags = call.expectResult ? flags : flags | InvocationFlags.IgnoreReturn;
@@ -464,7 +488,7 @@ export class InvocationManager {
     if (body.length > sendMax) {
       this.#releaseCallId(call);
       this.#gate.release(1);
-      this.#settle(call, false, tooLarge(body.length, sendMax));
+      this.#settle(call, tooLargeResult(body.length, sendMax));
       return;
     }
 
@@ -482,12 +506,12 @@ export class InvocationManager {
           return;
         }
         this.#releaseCallId(call);
-        if (outcome.result === 'canceled') this.#settle(call, false, cancellationError(call.signal));
-        else if (outcome.result === 'refused') this.#settle(call, false, refusedError(outcome.reason));
-        else this.#settle(call, false, this.#sessionEnded());
+        if (outcome.result === 'canceled') this.#settle(call, canceledResult(call.signal));
+        else if (outcome.result === 'refused') this.#settle(call, refusedResult(outcome.reason));
+        else this.#settle(call, disconnectedResult(this.#session.disconnectReason));
       }, (error) => {
         this.#releaseCallId(call);
-        this.#settle(call, false, error);
+        this.#settle(call, localFailureResult(error));
       });
   }
 
@@ -496,7 +520,7 @@ export class InvocationManager {
     call.phase = 'sent';
     if (!call.expectResult) {
       this.#releaseCallId(call);
-      this.#settle(call, true, null);
+      this.#settle(call, null, undefined);
       return;
     }
     // Canceled while a large argument finished streaming: the peer has it now, so tell it.
@@ -518,23 +542,56 @@ export class InvocationManager {
   #cancelSent(call) {
     if (call.settled) return;
     this.#session.controlSender.requestInvocationCancellation(call.id);
-    this.#settle(call, false, cancellationError(call.signal));
+    this.#settle(call, canceledResult(call.signal));
   }
 
   /**
+   * Completes a call with the value of its `CompletedResult`: reads it with the call's `returns`. A read that fails
+   * (or a missing value while `returns` is set) fails the call with `LocalFailure`.
    * @param {OutboundCall} call
-   * @param {boolean} ok
-   * @param {unknown} value
+   * @param {Uint8Array | null} bytes The embedded MessagePack, or null when the result carries none.
    */
-  #settle(call, ok, value) {
+  #complete(call, bytes) {
+    const returns = call.returns;
+    if (!returns) {
+      this.#settle(call, null, undefined);
+      return;
+    }
+    if (bytes === null) {
+      this.#settle(call, localFailureResult(new NexusError(`The result of method ${call.methodId} carried no value.`)));
+      return;
+    }
+    let value;
+    try {
+      value = returns.read(invocationCodec().createReader(bytes, this.#options.serializerOptions));
+    } catch (error) {
+      this.#settle(call, localFailureResult(error));
+      return;
+    }
+    this.#settle(call, null, value);
+  }
+
+  /**
+   * Settles a call once: the single place where its outcome becomes what its surface reports. The first outcome wins.
+   * @param {OutboundCall} call
+   * @param {import('./results.js').NexusFailure | null} failure Null when the call succeeded.
+   * @param {unknown} [value] The read value of a successful result call.
+   */
+  #settle(call, failure, value) {
     if (call.settled) return;
     call.settled = true;
     if (call.onAbort) call.signal?.removeEventListener('abort', call.onAbort);
     call.onAbort = null;
     this.#calls.delete(call);
     countInvocation('pendingInvocations', -1);
-    if (ok) call.resolve(/** @type {Uint8Array | null} */ (value));
-    else call.reject(value);
+    if (failure === null) {
+      if (!call.tryMode) call.resolve(value);
+      else call.resolve(call.expectResult ? succeeded(value) : SENT);
+    } else if (call.tryMode) {
+      call.resolve(failure);
+    } else {
+      call.reject(failureError(failure));
+    }
   }
 
   /**
@@ -649,21 +706,19 @@ export class InvocationManager {
 
     switch (result.state) {
       case ResultState.CompletedResult:
-        this.#settle(owner, true, result.value);
+        this.#complete(owner, result.value);
         break;
-      case ResultState.Exception: {
-        const detail = tryReadRemoteErrorDetail(result.value);
-        this.#settle(owner, false, remoteInvocationError(detail));
+      case ResultState.Exception:
+        this.#settle(owner, remoteErrorResult(tryReadRemoteErrorDetail(result.value)));
         break;
-      }
       case ResultState.Unauthorized:
-        this.#settle(owner, false, new NexusUnauthorizedError('The server refused the invocation: unauthorized.'));
+        this.#settle(owner, UNAUTHORIZED);
         break;
       case ResultState.Canceled:
-        this.#settle(owner, false, cancellationError(owner.signal?.aborted ? owner.signal : undefined));
+        this.#settle(owner, canceledResult(owner.signal?.aborted ? owner.signal : undefined));
         break;
       default:
-        this.#settle(owner, false, new NexusError(`Invalid invocation result state ${result.state}.`));
+        this.#settle(owner, localFailureResult(new NexusError(`Invalid invocation result state ${result.state}.`)));
         break;
     }
     return 0;
@@ -730,7 +785,7 @@ export class InvocationManager {
         const owner = this.#idOwners.get(abort.invocationId);
         if (owner?.expectResult) {
           this.#releaseId(abort.invocationId);
-          this.#settle(owner, false, refusedError(abort.reason));
+          this.#settle(owner, refusedResult(abort.reason));
         }
       }
     } else {
@@ -865,7 +920,7 @@ export class InvocationManager {
       if (!expectResult || this.#closed) return;
       const body = encodeInvocationResult(message.invocationId, ResultState.CompletedResult, result);
       const sendMax = this.#session.sendMaxMessageSize;
-      if (body.length > sendMax) throw tooLarge(body.length, sendMax);
+      if (body.length > sendMax) throw tooLargeError(body.length, sendMax);
       await this.#sendResult(message.invocationId, body);
     } catch (error) {
       await this.#onExecuteError(message, controller, error, expectResult);
@@ -966,8 +1021,8 @@ export class InvocationManager {
     countInvocation('largeMessages', -this.#outgoing.size);
     this.#outgoing.clear();
 
-    const ended = this.#sessionEnded(reason);
-    for (const call of [...this.#calls]) this.#settle(call, false, ended);
+    const ended = disconnectedResult(reason);
+    for (const call of [...this.#calls]) this.#settle(call, ended);
     countInvocation('reservedInvocationIds', -this.#idOwners.size);
     this.#idOwners.clear();
 
@@ -980,21 +1035,6 @@ export class InvocationManager {
     this.#tracked.clear();
     this.#sharedController?.abort();
     this.#sharedController = null;
-  }
-
-  /** @returns {NexusTransportError} */
-  #notConnected() {
-    return new NexusTransportError('Session is not connected.', { reason: this.#session.disconnectReason });
-  }
-
-  /**
-   * The rejection of a call still pending when the session ends: canceled, as in C# and spec §4.5,
-   * with the transport error carrying the disconnect reason as its `cause`.
-   * @param {number} [reason]
-   * @returns {DOMException}
-   */
-  #sessionEnded(reason = this.#session.disconnectReason) {
-    return sessionEndedError(reason);
   }
 
   /**
@@ -1014,47 +1054,29 @@ export class InvocationManager {
   }
 }
 
-/**
- * An `AbortError` whose `cause` is a `NexusTransportError` with the disconnect reason. `cause` is
- * set as an own property: not every platform's `DOMException` constructor accepts it.
- * @param {number} reason
- * @returns {DOMException}
- */
-export function sessionEndedError(reason) {
-  const error = new DOMException('The session ended before the invocation completed.', 'AbortError');
-  const cause = new NexusTransportError('The session ended before the invocation completed.', { reason });
-  Object.defineProperty(error, 'cause', { value: cause, writable: true, configurable: true, enumerable: false });
-  return error;
-}
+// The rejection of a call still pending when the session ends (canceled, as in C# and spec §4.5, with the transport
+// error carrying the disconnect reason as its `cause`) and the error of an Exception result; the pipe layer and the
+// tests use them from here.
+export { remoteInvocationError, sessionEndedError } from './results.js';
 
 /**
- * @param {number} size
- * @param {number} limit
- * @returns {NexusMessageTooLargeError}
- */
-function tooLarge(size, limit) {
-  return new NexusMessageTooLargeError(`The message of ${size} bytes exceeds the negotiated maximum of ${limit} bytes.`);
-}
-
-/**
+ * The outcome of an argument the receiver refused (MessageAbort): `Busy` is a `LocalFailure` carrying the
+ * `NexusBusyError`; `TooLarge` is `TooLarge` without sizes.
  * @param {number} reason A MessageAbort reason from the receiver.
- * @returns {NexusError}
+ * @returns {import('./results.js').NexusFailure}
  */
-function refusedError(reason) {
+function refusedResult(reason) {
   return reason === AbortReason.Busy
-    ? new NexusBusyError('The peer has no room for the argument right now.')
-    : new NexusMessageTooLargeError('The peer refused the argument as too large.');
+    ? localFailureResult(new NexusBusyError('The peer has no room for the argument right now.'))
+    : tooLargeResult(null, null);
 }
 
 /**
- * The error of an Exception result. The message mirrors C# `ProxyRemoteInvocationException`.
- * @param {import('./messages.js').RemoteErrorDetail | null} detail
- * @returns {NexusRemoteInvocationError}
+ * A promise of an outcome known before the call starts.
+ * @param {boolean} tryMode
+ * @param {import('./results.js').NexusFailure} failure
+ * @returns {Promise<any>}
  */
-export function remoteInvocationError(detail) {
-  let text = 'Exception occurred while executing method on proxy.';
-  if (detail === null) return new NexusRemoteInvocationError(text);
-  if (detail.message !== null) text += ` ${detail.type !== null ? `${detail.type}: ` : ''}${detail.message}`;
-  if (detail.code !== null) text += ` (code ${detail.code})`;
-  return new NexusRemoteInvocationError(text, { code: detail.code ?? undefined, remoteType: detail.type, remoteMessage: detail.message });
+function settled(tryMode, failure) {
+  return tryMode ? Promise.resolve(failure) : Promise.reject(failureError(failure));
 }
