@@ -11,19 +11,12 @@ namespace NexNet.IntegrationTests;
 
 /// <summary>
 /// The non-throwing Try surface of the C# runtime: the outcome mapping of a pooled invocation state, read through its
-/// Try view (<see cref="NexusResult{T}"/>, <see cref="NexusResult"/>) and its throwing view, and the Try entry points
-/// of <see cref="IProxyInvoker"/> on a real client and server.
+/// Try view (<see cref="NexusResult{T}"/>, <see cref="NexusResult"/>) and its throwing view, the generated
+/// <c>Proxy.Try</c> surface on a real client and server, and the Try entry points of <see cref="IProxyInvoker"/>.
 /// </summary>
 internal class TryInvocationResultTests : BaseTests
 {
     private const string DefaultRemoteMessage = "Exception occurred while executing method on proxy.";
-
-    // Method IDs of IServerNexus (declaration order; no [NexusMethod] IDs).
-    private const ushort ServerVoidWithParamId = 1;
-    private const ushort ServerTaskId = 2;
-    private const ushort ServerTaskValueId = 4;
-    private const ushort ServerTaskValueWithParamId = 5;
-    private const ushort ServerTaskValueWithValueAndCancellationId = 9;
 
     // ----- Outcome mapping of the invocation state (both views of the same completion) -----
 
@@ -413,30 +406,40 @@ internal class TryInvocationResultTests : BaseTests
             .IsEqualTo("Method invocation was unauthorized by the server.");
     }
 
-    // ----- Try entry points on a real client and server -----
+    // ----- Generated Try surface on a real client and server -----
 
-    private static Memory<byte> IntArgs(params int[] values)
+    [Test]
+    public async Task GeneratedTrySurface_HasResultSendAndNoPipeMembers()
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new MsgPackWriter(buffer);
-        writer.WriteArrayHeader(values.Length);
-        foreach (var value in values)
-            writer.Write(value);
-        writer.Flush();
-        return buffer.WrittenSpan.ToArray();
-    }
+        var methods = typeof(ClientNexus.ServerProxy.TryMethods).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly);
+        System.Type ReturnOf(string name) => methods.Single(m => m.Name == name).ReturnType;
 
-    private static PooledArrayBufferWriter PooledIntArgs(int value)
-    {
-        var buffer = PooledArrayBufferWriter.Rent();
-        var writer = new MsgPackWriter(buffer);
-        writer.WriteArrayHeader(1);
-        writer.Write(value);
-        writer.Flush();
-        return buffer;
-    }
+        await Assert.That(ReturnOf(nameof(IServerNexus.ServerTaskValueWithParam))).IsEqualTo(typeof(ValueTask<NexusResult<int>>));
+        await Assert.That(ReturnOf(nameof(IServerNexus.ServerEcho))).IsEqualTo(typeof(ValueTask<NexusResult<byte[]>>));
+        await Assert.That(ReturnOf(nameof(IServerNexus.ServerTask))).IsEqualTo(typeof(ValueTask<NexusResult>));
+        await Assert.That(ReturnOf(nameof(IServerNexus.ServerVoidWithParam))).IsEqualTo(typeof(ValueTask<NexusSendResult>));
 
-    private static IProxyInvoker Invoker(NexusClient<ClientNexus, ClientNexus.ServerProxy> client) => client.Proxy;
+        // Same parameters as the interface method, cancellation token included.
+        var withToken = methods.Single(m => m.Name == nameof(IServerNexus.ServerTaskValueWithValueAndCancellation));
+        await Assert.That(withToken.GetParameters().Select(p => p.ParameterType).ToArray())
+            .IsEquivalentTo(new[] { typeof(int), typeof(CancellationToken) });
+
+        // Every interface method without a pipe or channel parameter, and nothing else.
+        var expected = typeof(IServerNexus).GetMethods()
+            .Where(m => !m.IsSpecialName && m.GetParameters().All(p => p.ParameterType != typeof(NexNet.Pipes.INexusDuplexPipe)))
+            .Select(m => m.Name);
+        await Assert.That(methods.Select(m => m.Name).ToArray()).IsEquivalentTo(expected);
+        await Assert.That(methods.Any(m => m.Name == nameof(IServerNexus.ServerTaskValueWithDuplexPipe))).IsFalse();
+
+        // Channel methods have no Try member either.
+        var interopMethods = typeof(NexNet.TestNexus.Interop.InteropClientNexus.ServerProxy.TryMethods).GetMethods().Select(m => m.Name).ToArray();
+        await Assert.That(interopMethods).DoesNotContain(nameof(NexNet.TestNexus.Interop.IInteropServerNexus.EchoItemChannel));
+        await Assert.That(interopMethods).DoesNotContain(nameof(NexNet.TestNexus.Interop.IInteropServerNexus.EchoInt64Channel));
+
+        // The accessor wraps the proxy in a struct: no allocation per access.
+        await Assert.That(typeof(ClientNexus.ServerProxy.TryMethods).IsValueType).IsTrue();
+        await Assert.That(typeof(ServerNexus.ClientProxy.TryMethods).GetMethod(nameof(IClientNexus.ClientTaskValueWithDuplexPipe))).IsNull();
+    }
 
     [Test]
     [Transports(Type.Tcp, Type.WebSocket)]
@@ -447,12 +450,13 @@ internal class TryInvocationResultTests : BaseTests
         await server.StartAsync().Timeout(T(TestTimeouts.Connect));
         await client.ConnectAsync().Timeout(T(TestTimeouts.Connect));
 
-        var result = await Invoker(client).ProxyTryInvokeAndWaitForResultCore<int>(ServerTaskValueWithParamId, IntArgs(21)).AsTask().Timeout(T(1));
+        var result = await client.Proxy.Try.ServerTaskValueWithParam(21).AsTask().Timeout(T(1));
         await Assert.That(result.State).IsEqualTo(NexusResultState.Success);
         await Assert.That(result.Value).IsEqualTo(42);
 
-        var pooled = await Invoker(client).ProxyTryInvokeAndWaitForResultCore<int>(ServerTaskValueWithParamId, PooledIntArgs(5)).AsTask().Timeout(T(1));
-        await Assert.That(pooled.Value).IsEqualTo(10);
+        var echo = await client.Proxy.Try.ServerEcho(new byte[] { 1, 2, 3 }).AsTask().Timeout(T(1));
+        await Assert.That(echo.State).IsEqualTo(NexusResultState.Success);
+        await Assert.That(echo.Value).IsEquivalentTo(new byte[] { 1, 2, 3 });
 
         server.OnNexusCreated = null;
     }
@@ -471,7 +475,7 @@ internal class TryInvocationResultTests : BaseTests
         await server.StartAsync().Timeout(T(TestTimeouts.Connect));
         await client.ConnectAsync().Timeout(T(TestTimeouts.Connect));
 
-        var result = await Invoker(client).ProxyTryInvokeAndWaitForResultCore(ServerTaskId, Memory<byte>.Empty).AsTask().Timeout(T(1));
+        var result = await client.Proxy.Try.ServerTask().AsTask().Timeout(T(1));
         await Assert.That(result.State).IsEqualTo(NexusResultState.Success);
         await Assert.That(ran).IsEqualTo(1);
     }
@@ -481,13 +485,21 @@ internal class TryInvocationResultTests : BaseTests
     public async Task Try_RemoteError_ReportsRemoteError_ThrowingThrows(Type type)
     {
         var (server, client, _) = CreateServerClient(CreateServerConfig(type), CreateClientConfig(type));
-        server.OnNexusCreated = nexus => nexus.ServerTaskValueWithParamEvent = (_, _) => throw new InvalidOperationException("server failure");
+        server.OnNexusCreated = nexus =>
+        {
+            nexus.ServerTaskValueWithParamEvent = (_, _) => throw new InvalidOperationException("server failure");
+            nexus.ServerTaskEvent = _ => throw new InvalidOperationException("server failure");
+        };
         await server.StartAsync().Timeout(T(TestTimeouts.Connect));
         await client.ConnectAsync().Timeout(T(TestTimeouts.Connect));
 
-        var result = await Invoker(client).ProxyTryInvokeAndWaitForResultCore<int>(ServerTaskValueWithParamId, IntArgs(1)).AsTask().Timeout(T(1));
+        var result = await client.Proxy.Try.ServerTaskValueWithParam(1).AsTask().Timeout(T(1));
         await Assert.That(result.State).IsEqualTo(NexusResultState.RemoteError);
         await Assert.That(result.Error).IsTypeOf<ProxyRemoteInvocationException>();
+
+        var voidResult = await client.Proxy.Try.ServerTask().AsTask().Timeout(T(1));
+        await Assert.That(voidResult.State).IsEqualTo(NexusResultState.RemoteError);
+        Assert.Throws<ProxyRemoteInvocationException>(() => voidResult.ThrowIfFailed());
 
         await Assert.ThrowsExactlyAsync<ProxyRemoteInvocationException>(async () =>
             await client.Proxy.ServerTaskValueWithParam(1).AsTask().Timeout(T(1)));
@@ -512,7 +524,7 @@ internal class TryInvocationResultTests : BaseTests
         await client.ConnectAsync().Timeout(T(TestTimeouts.Connect));
 
         using var cts = new CancellationTokenSource();
-        var call = Invoker(client).ProxyTryInvokeAndWaitForResultCore<int>(ServerTaskValueWithValueAndCancellationId, IntArgs(1), cts.Token).AsTask();
+        var call = client.Proxy.Try.ServerTaskValueWithValueAndCancellation(1, cts.Token).AsTask();
         await started.Task.Timeout(T(1));
         cts.Cancel();
 
@@ -529,8 +541,11 @@ internal class TryInvocationResultTests : BaseTests
         await server.StartAsync().Timeout(T(TestTimeouts.Connect));
         await client.ConnectAsync().Timeout(T(TestTimeouts.Connect));
 
-        var result = await Invoker(client).ProxyTryInvokeAndWaitForResultCore<int>(ServerTaskValueWithValueAndCancellationId, IntArgs(1), new CancellationToken(true)).AsTask().Timeout(T(1));
+        var result = await client.Proxy.Try.ServerTaskValueWithValueAndCancellation(1, new CancellationToken(true)).AsTask().Timeout(T(1));
         await Assert.That(result.State).IsEqualTo(NexusResultState.Canceled);
+
+        var voidResult = await client.Proxy.Try.ServerTaskWithCancellation(new CancellationToken(true)).AsTask().Timeout(T(1));
+        await Assert.That(voidResult.State).IsEqualTo(NexusResultState.Canceled);
     }
 
     [Test]
@@ -548,7 +563,7 @@ internal class TryInvocationResultTests : BaseTests
         await server.StartAsync().Timeout(T(TestTimeouts.Connect));
         await client.ConnectAsync().Timeout(T(TestTimeouts.Connect));
 
-        var tryCall = Invoker(client).ProxyTryInvokeAndWaitForResultCore<int>(ServerTaskValueId, Memory<byte>.Empty).AsTask();
+        var tryCall = client.Proxy.Try.ServerTaskValue().AsTask();
         var throwingCall = client.Proxy.ServerTaskValue().AsTask();
         await WaitUntil(() => Volatile.Read(ref started) == 2, T(1));
 
@@ -570,26 +585,24 @@ internal class TryInvocationResultTests : BaseTests
 
         // The proxy of the session that was connected: the client itself refuses Proxy once disconnected.
         var proxy = client.Proxy;
-        IProxyInvoker invoker = proxy;
         await client.DisconnectAsync().Timeout(T(1));
 
-        var result = await invoker.ProxyTryInvokeAndWaitForResultCore<int>(ServerTaskValueId, Memory<byte>.Empty).AsTask().Timeout(T(1));
+        var result = await proxy.Try.ServerTaskValue().AsTask().Timeout(T(1));
         await Assert.That(result.State).IsEqualTo(NexusResultState.NotConnected);
         await Assert.That(result.Error).IsNull();
 
-        var voidResult = await invoker.ProxyTryInvokeAndWaitForResultCore(ServerTaskId, Memory<byte>.Empty).AsTask().Timeout(T(1));
+        var voidResult = await proxy.Try.ServerTask().AsTask().Timeout(T(1));
         await Assert.That(voidResult.State).IsEqualTo(NexusResultState.NotConnected);
 
-        var send = await invoker.ProxyTryInvokeMethodCore(ServerVoidWithParamId, IntArgs(1), InvocationFlags.None).AsTask().Timeout(T(1));
+        var send = await proxy.Try.ServerVoidWithParam(1).AsTask().Timeout(T(1));
         await Assert.That(send.State).IsEqualTo(NexusSendState.NotConnected);
 
         var thrown = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
             await proxy.ServerTaskValue().AsTask().Timeout(T(1)));
         await Assert.That(thrown!.Message).IsEqualTo("Session is not connected");
 
-        var thrownVoid = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
-            await invoker.ProxyInvokeMethodCore(ServerVoidWithParamId, IntArgs(1), InvocationFlags.None).AsTask().Timeout(T(1)));
-        await Assert.That(thrownVoid!.Message).IsEqualTo("Session is not connected");
+        var thrownSend = Assert.Throws<InvalidOperationException>(() => send.ThrowIfFailed());
+        await Assert.That(thrownSend!.Message).IsEqualTo("Session is not connected");
     }
 
     [Test]
@@ -597,21 +610,29 @@ internal class TryInvocationResultTests : BaseTests
     public async Task Try_TooLarge_ReportsTooLarge_NothingSent(Type type)
     {
         var (server, client, _) = CreateServerClient(CreateServerConfig(type), CreateClientConfig(type));
+        var received = 0;
+        server.OnNexusCreated = nexus => nexus.ServerDataEvent = (_, _) =>
+        {
+            Interlocked.Increment(ref received);
+            return ValueTask.CompletedTask;
+        };
         await server.StartAsync().Timeout(T(TestTimeouts.Connect));
         await client.ConnectAsync().Timeout(T(TestTimeouts.Connect));
 
-        var arguments = new byte[client.Session!.SendMaxMessageSize + 1];
-        var result = await Invoker(client).ProxyTryInvokeAndWaitForResultCore<int>(ServerTaskValueWithParamId, arguments).AsTask().Timeout(T(1));
+        var data = new byte[client.Session!.SendMaxMessageSize + 1];
+        var result = await client.Proxy.Try.ServerEcho(data).AsTask().Timeout(T(1));
         await Assert.That(result.State).IsEqualTo(NexusResultState.TooLarge);
         await Assert.That(result.Error).IsTypeOf<NexusMessageTooLargeException>();
 
-        var send = await Invoker(client).ProxyTryInvokeMethodCore(ServerVoidWithParamId, arguments, InvocationFlags.None).AsTask().Timeout(T(1));
-        await Assert.That(send.State).IsEqualTo(NexusSendState.TooLarge);
-        await Assert.That(send.Error).IsTypeOf<NexusMessageTooLargeException>();
+        var voidResult = await client.Proxy.Try.ServerData(data).AsTask().Timeout(T(1));
+        await Assert.That(voidResult.State).IsEqualTo(NexusResultState.TooLarge);
 
         await Assert.ThrowsExactlyAsync<NexusMessageTooLargeException>(async () =>
-            await Invoker(client).ProxyInvokeMethodCore(ServerVoidWithParamId, arguments, InvocationFlags.None).AsTask().Timeout(T(1)));
+            await client.Proxy.ServerData(data).AsTask().Timeout(T(1)));
 
+        // The session is still usable and nothing reached the server.
+        await client.Proxy.ServerData(new byte[] { 1 }).AsTask().Timeout(T(1));
+        await Assert.That(Volatile.Read(ref received)).IsEqualTo(1);
         await Assert.That(client.State).IsEqualTo(ConnectionState.Connected);
     }
 
@@ -625,10 +646,29 @@ internal class TryInvocationResultTests : BaseTests
         await server.StartAsync().Timeout(T(TestTimeouts.Connect));
         await client.ConnectAsync().Timeout(T(TestTimeouts.Connect));
 
-        var send = await Invoker(client).ProxyTryInvokeMethodCore(ServerVoidWithParamId, PooledIntArgs(17), InvocationFlags.None).AsTask().Timeout(T(1));
+        var send = await client.Proxy.Try.ServerVoidWithParam(17).AsTask().Timeout(T(1));
         await Assert.That(send.State).IsEqualTo(NexusSendState.Sent);
         await Assert.That(send.IsSent).IsTrue();
         await Assert.That(await received.Task.Timeout(T(1))).IsEqualTo(17);
+    }
+
+    [Test]
+    [Transports(Type.Tcp, Type.WebSocket)]
+    public async Task Try_ServerProxyToCaller_ReturnsValue(Type type)
+    {
+        var (server, client, clientNexus) = CreateServerClient(CreateServerConfig(type), CreateClientConfig(type));
+        var outcome = new TaskCompletionSource<NexusResult<int>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        clientNexus.ClientTaskValueWithParamEvent = (_, data) => new ValueTask<int>(data + 1);
+        server.OnNexusCreated = nexus => nexus.ServerTaskEvent = async n =>
+            outcome.TrySetResult(await n.Context.Clients.Caller.Try.ClientTaskValueWithParam(41));
+        await server.StartAsync().Timeout(T(TestTimeouts.Connect));
+        await client.ConnectAsync().Timeout(T(TestTimeouts.Connect));
+
+        await client.Proxy.ServerTask().AsTask().Timeout(T(1));
+
+        var result = await outcome.Task.Timeout(T(1));
+        await Assert.That(result.State).IsEqualTo(NexusResultState.Success);
+        await Assert.That(result.Value).IsEqualTo(42);
     }
 
     [Test]
@@ -638,16 +678,16 @@ internal class TryInvocationResultTests : BaseTests
         var (server, client, clientNexus) = CreateServerClient(CreateServerConfig(type), CreateClientConfig(type));
         var outcome = new TaskCompletionSource<NexusResult<int>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thrown = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        clientNexus.ClientVoidEvent = _ => { };
+        clientNexus.ClientTaskValueEvent = _ => new ValueTask<int>(1);
         server.OnNexusCreated = nexus => nexus.ServerTaskEvent = async n =>
         {
-            IProxyInvoker all = n.Context.Clients.All;
+            var all = n.Context.Clients.All;
 
-            // Method 0 of IClientNexus (ClientVoid): sent to every session, but no single result can be returned.
-            outcome.TrySetResult(await all.ProxyTryInvokeAndWaitForResultCore<int>(0, Memory<byte>.Empty));
+            // Sent to every session, but no single result can be returned.
+            outcome.TrySetResult(await all.Try.ClientTaskValue());
             try
             {
-                await all.ProxyInvokeAndWaitForResultCore<int>(0, Memory<byte>.Empty);
+                await all.ClientTaskValue();
                 thrown.TrySetResult(null);
             }
             catch (Exception e)
@@ -667,6 +707,52 @@ internal class TryInvocationResultTests : BaseTests
         var exception = await thrown.Task.Timeout(T(1));
         await Assert.That(exception).IsTypeOf<InvalidOperationException>();
         await Assert.That(exception!.Message).IsEqualTo(result.Error!.Message);
+    }
+
+    // ----- Entry points the generated surface does not reach -----
+
+    // Method IDs of IServerNexus (declaration order; no [NexusMethod] IDs).
+    private const ushort ServerVoidWithParamId = 1;
+    private const ushort ServerTaskValueWithParamId = 5;
+
+    private static Memory<byte> IntArgs(params int[] values)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new MsgPackWriter(buffer);
+        writer.WriteArrayHeader(values.Length);
+        foreach (var value in values)
+            writer.Write(value);
+        writer.Flush();
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    [Test]
+    [Transports(Type.Tcp)]
+    public async Task TryEntryPoints_MemoryOverloads(Type type)
+    {
+        // The generated surface passes pooled buffers; the Memory overloads are public API of IProxyInvoker too.
+        var (server, client, _) = CreateServerClient(CreateServerConfig(type), CreateClientConfig(type));
+        var received = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.OnNexusCreated = nexus =>
+        {
+            nexus.ServerTaskValueWithParamEvent = (_, data) => new ValueTask<int>(data * 2);
+            nexus.ServerVoidWithParamEvent = (_, id) => received.TrySetResult(id);
+        };
+        await server.StartAsync().Timeout(T(TestTimeouts.Connect));
+        await client.ConnectAsync().Timeout(T(TestTimeouts.Connect));
+
+        IProxyInvoker invoker = client.Proxy;
+        var result = await invoker.ProxyTryInvokeAndWaitForResultCore<int>(ServerTaskValueWithParamId, IntArgs(21)).AsTask().Timeout(T(1));
+        await Assert.That(result.Value).IsEqualTo(42);
+
+        var send = await invoker.ProxyTryInvokeMethodCore(ServerVoidWithParamId, IntArgs(3), InvocationFlags.None).AsTask().Timeout(T(1));
+        await Assert.That(send.State).IsEqualTo(NexusSendState.Sent);
+        await Assert.That(await received.Task.Timeout(T(1))).IsEqualTo(3);
+
+        var arguments = new byte[client.Session!.SendMaxMessageSize + 1];
+        var tooLarge = await invoker.ProxyTryInvokeMethodCore(ServerVoidWithParamId, arguments, InvocationFlags.None).AsTask().Timeout(T(1));
+        await Assert.That(tooLarge.State).IsEqualTo(NexusSendState.TooLarge);
+        await Assert.That(tooLarge.Error).IsTypeOf<NexusMessageTooLargeException>();
     }
 
     public sealed class ThrowingValue;

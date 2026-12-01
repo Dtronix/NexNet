@@ -48,6 +48,15 @@ public interface IRemoteInvoker
     /// <summary>A <c>ValueTask&lt;T&gt;</c> method. Returns the result as typed JSON; rethrows the call's error.</summary>
     ValueTask<JsonNode?> InvokeWithResultAsync(RemoteInvocation invocation);
 
+    /// <summary>
+    /// A call through the client's <c>Try</c> surface (op <c>tryInvoke</c>): completes with the outcome once the call
+    /// completes or, for a fire-and-forget method, once its send result is known. Client failures are a
+    /// <see cref="RemoteTryResult.State"/>, never an error; it fails only with harness errors. An invoker that does
+    /// not implement it fails with <see cref="NotSupportedException"/>.
+    /// </summary>
+    ValueTask<RemoteTryResult> TryInvokeAsync(RemoteInvocation invocation)
+        => ValueTask.FromException<RemoteTryResult>(new NotSupportedException("This invoker does not implement the Try surface."));
+
     /// <summary>The client-side view of a synchronized collection.</summary>
     IRemoteList<T> GetList<T>(RemoteCollection collection, TypedCodec<T> codec);
 }

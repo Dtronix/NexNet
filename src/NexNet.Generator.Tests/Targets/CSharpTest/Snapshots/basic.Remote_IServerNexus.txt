@@ -91,6 +91,88 @@ namespace NexNet.IntegrationTests.TestInterfaces {
 
         global::NexNet.Collections.Lists.INexusList<int> global::NexNet.IntegrationTests.TestInterfaces.IServerNexus.IntListSC { get => throw new global::System.NotSupportedException("A remote proxy exposes 'IntListSC' as global::NexNet.Interop.IRemoteList<int>: use the property of the proxy class."); }
 
+        /// <summary>
+        /// The client's non-throwing surface: each call reports its outcome as a <see cref="global::NexNet.Interop.RemoteTryResult"/>.
+        /// Methods with a pipe or channel parameter have no Try member.
+        /// </summary>
+        public TryMethods Try => new TryMethods(this);
+
+        /// <summary>The methods of <see cref="Try"/>.</summary>
+        public readonly struct TryMethods {
+            private readonly Remote_IServerNexus __proxy;
+
+            internal TryMethods(Remote_IServerNexus proxy) {
+                __proxy = proxy;
+            }
+
+            public global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult> ServerVoid()
+                => __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerVoid, new global::System.Text.Json.Nodes.JsonArray(), global::NexNet.Interop.RemoteCancel.None, null));
+
+            public global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult> ServerVoidWithParam(int id)
+                => __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerVoidWithParam, new global::System.Text.Json.Nodes.JsonArray(Remote_IServerNexus.__Schemas.Codec0.Encode(id)), global::NexNet.Interop.RemoteCancel.None, null));
+
+            public global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult> ServerTask()
+                => __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerTask, new global::System.Text.Json.Nodes.JsonArray(), global::NexNet.Interop.RemoteCancel.None, null));
+
+            public global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult> ServerTaskWithParam(int data)
+                => __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerTaskWithParam, new global::System.Text.Json.Nodes.JsonArray(Remote_IServerNexus.__Schemas.Codec0.Encode(data)), global::NexNet.Interop.RemoteCancel.None, null));
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<int>> ServerTaskValue() {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerTaskValue, new global::System.Text.Json.Nodes.JsonArray(), global::NexNet.Interop.RemoteCancel.None, null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<int>(__result, __result.IsSuccess ? Remote_IServerNexus.__Schemas.Codec0.Decode(__result.Result) : default);
+            }
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<int>> ServerTaskValueWithParam(int data) {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerTaskValueWithParam, new global::System.Text.Json.Nodes.JsonArray(Remote_IServerNexus.__Schemas.Codec0.Encode(data)), global::NexNet.Interop.RemoteCancel.None, null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<int>(__result, __result.IsSuccess ? Remote_IServerNexus.__Schemas.Codec0.Decode(__result.Result) : default);
+            }
+
+            public global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult> ServerTaskWithCancellation(global::System.Threading.CancellationToken cancellationToken)
+                => __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerTaskWithCancellation, new global::System.Text.Json.Nodes.JsonArray(), global::NexNet.Interop.RemoteCancel.FromToken(cancellationToken), null));
+
+            public global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult> ServerTaskWithCancellation(global::NexNet.Interop.RemoteCancel cancellationToken)
+                => __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerTaskWithCancellation, new global::System.Text.Json.Nodes.JsonArray(), cancellationToken, null));
+
+            public global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult> ServerTaskWithValueAndCancellation(int value, global::System.Threading.CancellationToken cancellationToken)
+                => __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerTaskWithValueAndCancellation, new global::System.Text.Json.Nodes.JsonArray(Remote_IServerNexus.__Schemas.Codec0.Encode(value)), global::NexNet.Interop.RemoteCancel.FromToken(cancellationToken), null));
+
+            public global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult> ServerTaskWithValueAndCancellation(int value, global::NexNet.Interop.RemoteCancel cancellationToken)
+                => __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerTaskWithValueAndCancellation, new global::System.Text.Json.Nodes.JsonArray(Remote_IServerNexus.__Schemas.Codec0.Encode(value)), cancellationToken, null));
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<int>> ServerTaskValueWithCancellation(global::System.Threading.CancellationToken cancellationToken) {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerTaskValueWithCancellation, new global::System.Text.Json.Nodes.JsonArray(), global::NexNet.Interop.RemoteCancel.FromToken(cancellationToken), null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<int>(__result, __result.IsSuccess ? Remote_IServerNexus.__Schemas.Codec0.Decode(__result.Result) : default);
+            }
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<int>> ServerTaskValueWithCancellation(global::NexNet.Interop.RemoteCancel cancellationToken) {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerTaskValueWithCancellation, new global::System.Text.Json.Nodes.JsonArray(), cancellationToken, null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<int>(__result, __result.IsSuccess ? Remote_IServerNexus.__Schemas.Codec0.Decode(__result.Result) : default);
+            }
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<int>> ServerTaskValueWithValueAndCancellation(int value, global::System.Threading.CancellationToken cancellationToken) {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerTaskValueWithValueAndCancellation, new global::System.Text.Json.Nodes.JsonArray(Remote_IServerNexus.__Schemas.Codec0.Encode(value)), global::NexNet.Interop.RemoteCancel.FromToken(cancellationToken), null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<int>(__result, __result.IsSuccess ? Remote_IServerNexus.__Schemas.Codec0.Decode(__result.Result) : default);
+            }
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<int>> ServerTaskValueWithValueAndCancellation(int value, global::NexNet.Interop.RemoteCancel cancellationToken) {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerTaskValueWithValueAndCancellation, new global::System.Text.Json.Nodes.JsonArray(Remote_IServerNexus.__Schemas.Codec0.Encode(value)), cancellationToken, null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<int>(__result, __result.IsSuccess ? Remote_IServerNexus.__Schemas.Codec0.Decode(__result.Result) : default);
+            }
+
+            public global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult> ServerData(byte[] data)
+                => __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerData, new global::System.Text.Json.Nodes.JsonArray(Remote_IServerNexus.__Schemas.Codec1.Encode(data)), global::NexNet.Interop.RemoteCancel.None, null));
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<byte[]>> ServerDataResult(int size) {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerDataResult, new global::System.Text.Json.Nodes.JsonArray(Remote_IServerNexus.__Schemas.Codec0.Encode(size)), global::NexNet.Interop.RemoteCancel.None, null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<byte[]>(__result, __result.IsSuccess ? Remote_IServerNexus.__Schemas.Codec1.Decode(__result.Result) : default);
+            }
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<byte[]>> ServerEcho(byte[] data) {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IServerNexus.RemoteMethods.ServerEcho, new global::System.Text.Json.Nodes.JsonArray(Remote_IServerNexus.__Schemas.Codec1.Encode(data)), global::NexNet.Interop.RemoteCancel.None, null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<byte[]>(__result, __result.IsSuccess ? Remote_IServerNexus.__Schemas.Codec1.Decode(__result.Result) : default);
+            }
+        }
+
         public static class RemoteMethods {
             public static readonly global::NexNet.Interop.RemoteMethod ServerVoid = new global::NexNet.Interop.RemoteMethod("NexNet.IntegrationTests.TestInterfaces.IServerNexus", "ServerVoid", 0, global::NexNet.Interop.RemoteReturnKind.Void, global::NexNet.Interop.RemotePipeKind.None, false, global::System.Array.Empty<string>());
             public static readonly global::NexNet.Interop.RemoteMethod ServerVoidWithParam = new global::NexNet.Interop.RemoteMethod("NexNet.IntegrationTests.TestInterfaces.IServerNexus", "ServerVoidWithParam", 1, global::NexNet.Interop.RemoteReturnKind.Void, global::NexNet.Interop.RemotePipeKind.None, false, new string[] { "id" });

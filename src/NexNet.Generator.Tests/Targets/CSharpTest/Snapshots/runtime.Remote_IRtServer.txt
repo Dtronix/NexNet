@@ -51,6 +51,49 @@ namespace Rt {
 
         global::NexNet.Collections.Lists.INexusList<global::Rt.Shape> global::Rt.IRtServer.Shapes { get => throw new global::System.NotSupportedException("A remote proxy exposes 'Shapes' as global::NexNet.Interop.IRemoteList<global::Rt.Shape>: use the property of the proxy class."); }
 
+        /// <summary>
+        /// The client's non-throwing surface: each call reports its outcome as a <see cref="global::NexNet.Interop.RemoteTryResult"/>.
+        /// Methods with a pipe or channel parameter have no Try member.
+        /// </summary>
+        public TryMethods Try => new TryMethods(this);
+
+        /// <summary>The methods of <see cref="Try"/>.</summary>
+        public readonly struct TryMethods {
+            private readonly Remote_IRtServer __proxy;
+
+            internal TryMethods(Remote_IRtServer proxy) {
+                __proxy = proxy;
+            }
+
+            public global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult> Fire(global::Rt.Shape? shape, int? count)
+                => __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IRtServer.RemoteMethods.Fire, new global::System.Text.Json.Nodes.JsonArray(Remote_IRtServer.__Schemas.Codec0.Encode(shape), Remote_IRtServer.__Schemas.Codec1.Encode(count)), global::NexNet.Interop.RemoteCancel.None, null));
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<global::Rt.Envelope<int>>> Wrap(int value) {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IRtServer.RemoteMethods.Wrap, new global::System.Text.Json.Nodes.JsonArray(Remote_IRtServer.__Schemas.Codec2.Encode(value)), global::NexNet.Interop.RemoteCancel.None, null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<global::Rt.Envelope<int>>(__result, __result.IsSuccess ? Remote_IRtServer.__Schemas.Codec3.Decode(__result.Result) : default);
+            }
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<global::System.Collections.Generic.Dictionary<global::Rt.Color, global::System.Collections.Generic.List<global::Rt.Shape>>>> Lookup(global::Rt.Color color, global::System.Threading.CancellationToken cancellationToken) {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IRtServer.RemoteMethods.Lookup, new global::System.Text.Json.Nodes.JsonArray(Remote_IRtServer.__Schemas.Codec4.Encode(color)), global::NexNet.Interop.RemoteCancel.FromToken(cancellationToken), null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<global::System.Collections.Generic.Dictionary<global::Rt.Color, global::System.Collections.Generic.List<global::Rt.Shape>>>(__result, __result.IsSuccess ? Remote_IRtServer.__Schemas.Codec5.Decode(__result.Result) : default);
+            }
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<global::System.Collections.Generic.Dictionary<global::Rt.Color, global::System.Collections.Generic.List<global::Rt.Shape>>>> Lookup(global::Rt.Color color, global::NexNet.Interop.RemoteCancel cancellationToken) {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IRtServer.RemoteMethods.Lookup, new global::System.Text.Json.Nodes.JsonArray(Remote_IRtServer.__Schemas.Codec4.Encode(color)), cancellationToken, null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<global::System.Collections.Generic.Dictionary<global::Rt.Color, global::System.Collections.Generic.List<global::Rt.Shape>>>(__result, __result.IsSuccess ? Remote_IRtServer.__Schemas.Codec5.Decode(__result.Result) : default);
+            }
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<long>> Big(ulong value, decimal price, global::System.DateTimeOffset when, int[] ints) {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IRtServer.RemoteMethods.Big, new global::System.Text.Json.Nodes.JsonArray(Remote_IRtServer.__Schemas.Codec6.Encode(value), Remote_IRtServer.__Schemas.Codec7.Encode(price), Remote_IRtServer.__Schemas.Codec8.Encode(when), Remote_IRtServer.__Schemas.Codec9.Encode(ints)), global::NexNet.Interop.RemoteCancel.None, null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<long>(__result, __result.IsSuccess ? Remote_IRtServer.__Schemas.Codec10.Decode(__result.Result) : default);
+            }
+
+            public async global::System.Threading.Tasks.ValueTask<global::NexNet.Interop.RemoteTryResult<string?>> Maybe(string? text = default, int count = (int)(-2)) {
+                var __result = await __proxy.Invoker.TryInvokeAsync(new global::NexNet.Interop.RemoteInvocation(Remote_IRtServer.RemoteMethods.Maybe, new global::System.Text.Json.Nodes.JsonArray(Remote_IRtServer.__Schemas.Codec11.Encode(text), Remote_IRtServer.__Schemas.Codec2.Encode(count)), global::NexNet.Interop.RemoteCancel.None, null)).ConfigureAwait(false);
+                return new global::NexNet.Interop.RemoteTryResult<string?>(__result, __result.IsSuccess ? Remote_IRtServer.__Schemas.Codec11.Decode(__result.Result) : default);
+            }
+        }
+
         public static class RemoteMethods {
             public static readonly global::NexNet.Interop.RemoteMethod Fire = new global::NexNet.Interop.RemoteMethod("Rt.IRtServer", "Fire", 0, global::NexNet.Interop.RemoteReturnKind.Void, global::NexNet.Interop.RemotePipeKind.None, false, new string[] { "shape", "count" });
             public static readonly global::NexNet.Interop.RemoteMethod Wrap = new global::NexNet.Interop.RemoteMethod("Rt.IRtServer", "Wrap", 1, global::NexNet.Interop.RemoteReturnKind.TaskOf, global::NexNet.Interop.RemotePipeKind.None, false, new string[] { "value" });

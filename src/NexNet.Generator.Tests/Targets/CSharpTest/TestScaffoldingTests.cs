@@ -148,6 +148,30 @@ public class TestScaffoldingTests
     }
 
     [Test]
+    [Arguments("Try")]
+    [Arguments("TryMethods")]
+    public async Task TrySurfaceCollisionIsReported(string name)
+    {
+        var messages = await Invalid("""
+            [assembly: NexusTestScaffolding<Bad.IServer, Bad.IClient>]
+            namespace Bad;
+            public interface IServer { ValueTask NAME(); }
+            public interface IClient { void Tell(); }
+            """.Replace("NAME", name));
+        await Assert.That(messages.Single()).Contains("the member '" + name + "' collides with a member of the generated remote proxy 'Remote_IServer'");
+    }
+
+    [Test]
+    public async Task RemoteTrySurfaceSkipsPipeAndChannelMethods()
+    {
+        var code = RuntimeRun.File("Rt.Remote_IRtServer");
+        var trySurface = code.Substring(code.IndexOf("public readonly struct TryMethods", StringComparison.Ordinal));
+        trySurface = trySurface.Substring(0, trySurface.IndexOf("public static class RemoteMethods", StringComparison.Ordinal));
+        await Assert.That(trySurface).Contains(" Fire(").And.Contains(" Wrap(").And.Contains(" Lookup(");
+        await Assert.That(trySurface).DoesNotContain(" Upload(").And.DoesNotContain(" Stream(");
+    }
+
+    [Test]
     public async Task ScriptMemberCollisionIsReported()
     {
         var messages = await Invalid("""
