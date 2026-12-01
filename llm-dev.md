@@ -97,7 +97,11 @@ and carries the TUnit properties `Lang` (`csharp`, `node`, `java`, `browser-chro
 - `LocalSessionContext.cs` - Local session registry and key-value store
 
 **Proxy Infrastructure:**
-- `ProxyInvocationBase.cs` - Base for generated proxies; Configure() sets session/mode; supports All/Client/Group modes. A call that waits for its result is not `async`: it rents a `RegisteredInvocationState`, starts the send and returns a `ValueTask` backed by the state; only an asynchronous send or client lookup goes through an `async` slow path
+- `ProxyInvocationBase.cs` - Base for generated proxies; Configure() sets session/mode; supports All/Client/Group modes. A call that waits for its result is not `async`: it rents a `RegisteredInvocationState`, starts the send and returns a `ValueTask` backed by the state; only an asynchronous send or client lookup goes through an `async` slow path. The throwing and `ProxyTry*` paths share the code: `GetResultTarget` (never throws: NotConnected, Failed, Sessions, Session, Lookup) and the pooled `SendCore` (fire-and-forget; returns a `NexusSendResult`, read once by either view; the throwing view throws from it, the Try view returns it). In a multi-session mode a `ValueTask` Try call maps the send result (`Sent` -> `Success`); a `ValueTask<T>` one is sent, then reported as `LocalFailure` (no single result), as the throwing path throws
+- `IProxyInvoker.cs` - What generated proxies call: `ProxyInvokeMethodCore`, `ProxyInvokeAndWaitForResultCore(<T>)` (throwing) and the non-throwing `ProxyTryInvokeMethodCore` (`ValueTask<NexusSendResult>`), `ProxyTryInvokeAndWaitForResultCore` (`ValueTask<NexusResult>`), `ProxyTryInvokeAndWaitForResultCore<T>` (`ValueTask<NexusResult<T>>`); each has a `Memory<byte>` and a `PooledArrayBufferWriter` overload (the latter returns the buffer). The Try entry points never fail
+- `NexusResult.cs` - Public `readonly struct`s of the Try surface: `NexusResult<T>` (`Value`, `TryGetValue`, `GetValueOrThrow`), `NexusResult` and `NexusSendResult` (`ThrowIfFailed`); all carry `State`, `Error`, `DisconnectReason`, and the result types `IsSuccess`/`RemoteErrorCode`/`RemoteExceptionType`/`RemoteMessage`. `default` is Success/Sent. Public static factories per state (`Success`, `RemoteError`, `Unauthorized`, `Canceled`, `Disconnected(reason, ex?)`, `NotConnected`, `TooLarge`, `LocalFailure`; send: `Sent`, ...) for mocking; the runtime uses the internal constructors
+- `NexusResultState.cs` - `NexusResultState` (Success 0, RemoteError 1, Unauthorized 2, Canceled 3, Disconnected 4, NotConnected 5, TooLarge 6, LocalFailure 7) and `NexusSendState` (Sent 0, Disconnected 4, NotConnected 5, TooLarge 6, LocalFailure 7). The codes are a contract shared with Java, JS and the interop `tryInvoke` op
+- `NexusOutcome.cs` - `Throw(state, error)`: the one state-to-exception mapping (`GetValueOrThrow`/`ThrowIfFailed` and the throwing proxy surface). Rethrows an existing error with its stack trace, else creates a new exception (`ProxyUnauthorizedException`, `TaskCanceledException`, `InvalidOperationException("Session is not connected")`, ...)
 - `ProxyUnauthorizedException.cs` - Thrown client-side when server denies method invocation
 - `IProxyBase.cs` - Interface for proxy client selection (All, Client(id), Group(name), etc.)
 
@@ -139,7 +143,8 @@ exactly one inline MessagePack value. Collection sync messages live in `Collecti
 - `PayloadSerializer.cs` - Serializes user payload values through `NexusFormatterRegistry` for runtime-typed paths (results, collections, broadcasts)
 - `NexusSessionConfigurations.cs` - Immutable session config passed at creation
 - `MessageHeader.cs` - Mutable struct: Type + BodyLength for framing
-- `RegisteredInvocationState.cs` - Pending call awaiting its result: `IValueTaskSource` (void) and `RegisteredInvocationState<T>` (`IValueTaskSource<T>`), pooled statically per result type. `GetResult` maps the outcome (result, remote exception, Unauthorized, Canceled) and returns the state to its pool, so the proxy's `ValueTask` may be consumed once; blocking on an unfinished call waits on a lazily created event. Completion is claimed atomically and unregisters the caller's token
+- `RegisteredInvocationState.cs` - Pending call awaiting its result: `IValueTaskSource` + `IValueTaskSource<NexusResult>` (void) and `RegisteredInvocationState<T>` (`IValueTaskSource<T>` + `IValueTaskSource<NexusResult<T>>`), pooled statically per result type. One pooled object backs both views: the throwing `ValueTask`/`ValueTask<T>` and the Try `ValueTask<NexusResult(<T>)>`. Each `GetResult` waits if blocked on, consumes the token, maps the outcome once with `ReadOutcome` (`ReadState`: disconnected, canceled, no result -> `TooLarge`/`LocalFailure`, result state; a value that cannot be read -> `LocalFailure`), releases the state to its pool, and only then throws (`ThrowIfFailed`/`GetValueOrThrow`) or returns the result; so the `ValueTask` may be consumed once and a second read throws without releasing. `TrySetDisconnected(reason, sendFailure?)` marks a call the session ending completed (Try: `Disconnected`; throwing: canceled, or the send failure rethrown). Blocking on an unfinished call waits on a lazily created event. Completion is claimed atomically and unregisters the caller's token
+- `Invocation/SessionInvocationStateManager.cs` - Per-session registry of pending calls (ids, credit wait, send, result and cancellation frames). `CancelAll(DisconnectReason reason)` (called by `NexusSession` on disconnect; `CancelAll()` passes `None`) records the reason, then completes every pending call with `TrySetDisconnected(reason)`; a call registered afterwards, or one whose credit wait or send ends because the session is closing, is completed the same way (reason from `CancelAll`, else the session's `DisconnectReason`). A caller's own cancellation stays `Canceled`
 - `SessionControlSender.cs` - Sends control replies off the read loop, coalesced: pongs, pipe window grants and close acknowledgements, large-message aborts, invocation credit
 - `CreditGate.cs` - Outbound invocation credits: `TryTake` (lock-free), FIFO `WaitAsync(timeout, token)` -> `CreditWaitResult` (Acquired, TimedOut, Closed) over pooled `IValueTaskSource` waiters, `Release(n)` serves waiters first, `Close()` on disconnect. A waiter whose timer or cancellation callback may still run is not reused
 - `SessionBudget.cs` - Per-session receive memory reservations (pipe windows, invocation queue, large values); FIFO `ReserveAsync`
@@ -274,12 +279,12 @@ Per-frame counts (`_framesSent`/`_bytesSent` under the write mutex, `_framesRece
 
 1. **Extraction:** `Extraction/NexusDataExtractor.cs` parses [Nexus<,>]; extracts namespace, type, modifiers, generics, interfaces, methods, collections, authorization data (permissions, enum type, cache duration).
 
-2. **Validation:** `Validation/NexusValidator.cs` validates class partial/not nested/not generic/not abstract; method signatures; collection modes; version hashes; authorization (client nexus check, OnAuthorize override, mixed enum types, enum underlying type).
+2. **Validation:** `Validation/NexusValidator.cs` validates class partial/not nested/not generic/not abstract; method signatures; collection modes; version hashes; authorization (client nexus check, OnAuthorize override, mixed enum types, enum underlying type); `ValidateTrySurfaceNames`: a method or collection of either nexus interface named `Try` or `TryMethods` is NEXNET050.
 
 3. **Emission (Emission/):**
    - `NexusEmitter.cs` - Generates partial class: CreateServer/CreateClient factories, collection properties
-   - `MethodEmitter.cs` - Generates method invoker delegates
-   - `InvocationInterfaceEmitter.cs` - Generates proxy implementation
+   - `MethodEmitter.cs` - Generates method invoker delegates and proxy methods; `EmitProxyTryMethodInvocation` emits a Try method (same parameters and argument serialization via the shared `EmitProxyArgumentsAndLog`, calling `ProxyTry*`); `HasTryMethod` = no pipe or channel parameter
+   - `InvocationInterfaceEmitter.cs` - Generates proxy implementation; `EmitTrySurface` adds `public TryMethods Try => new TryMethods(this);` and the nested `public readonly struct TryMethods` (wraps the proxy as `IProxyInvoker __invoker`, no allocation) with one method per `HasTryMethod` method: `void` -> `ValueTask<NexusSendResult>`, `ValueTask` -> `ValueTask<NexusResult>`, `ValueTask<T>` -> `ValueTask<NexusResult<T>>`. Always emitted, no attribute flag, no `ITry` interface. The interop remote proxy (`Targets/CSharpTest/RemoteProxyEmitter.cs`) gets a `Try` member of the same shape returning `RemoteTryResult` / `RemoteTryResult<T>` (over `IRemoteInvoker.TryInvokeAsync`)
    - `CollectionEmitter.cs` - Generates collection property code
 
 ### 2.2 Data Models (Models/)
@@ -561,6 +566,21 @@ Playwright). Gate: `npm ci --prefix clients/js`, `npm test --prefix clients/js`,
 `com.dtronix.nexnet`, `--release 11`, Android API 24 via Animal Sniffer, no runtime dependencies; `spi` is the
 generated-code API). Gate: `clients/java/gradlew -p clients/java check` (JDK 21).
 
+**Try surface** (Java contract §3.7, JS contract §3.11; same state codes as C#). Java: `proxy.tryCall()` returns the
+proxy's inner `TryProxy` (one instance); its methods return `CompletableFuture<NexusResult<T>>` (`ValueTask` ->
+`NexusResult<Void>`) or `CompletableFuture<NexusSendResult>` (void), through `ProxyBase.tryInvoke`/`tryInvokeTask`/
+`tryInvokeVoid` (`ProxyInvoker`, implemented by `ClientProxyInvoker` and `InvocationRuntime`). Result types in
+`com.dtronix.nexnet`: `NexusResult`, `NexusSendResult`, `NexusResultState`/`NexusSendState` (`code()`, `fromCode`),
+`NexusCallError` (`code`, `remoteType`, `remoteMessage`, `size`, `limit`, `cause`); no public constructors
+(`NexusResultHooks` is the runtime's access). `OutboundCall` (result calls) and `OutboundSend` (`IgnoreReturn` sends; `Throwing` and
+`Try` subclasses) map each outcome once, first outcome wins. Cancelling a Try future completes it normally with `CANCELED`. JS: `proxy.results`
+(frozen object, created once per proxy; `.d.ts` interface `<ProxyClass>Results`) via `ProxyBase._tryInvoke`/
+`_tryInvokeVoid`; results are plain objects `{ ok, state, value | error }` (`src/invocation/results.js` builds them
+and the errors; `src/contract/results.js` exports `NexusResultState`, `NexusSendState`, `getValueOrThrow`,
+`throwIfFailed`). `InvocationManager.invoke` takes `returns` and `mode` (`'throw'`/`'try'`) and maps once in
+`#settle`. Pipe/channel methods and collections have no Try member. Collisions: a member named `tryCall` (Java) or
+`results` (JS), or a declared type named `<ProxyClass>Results`, is NEXNET041.
+
 Both runtimes version in lockstep with `src/NexNet/NexNet.csproj`. Editing a runtime file changes what the generator
 emits, so it rebuilds the generator. Language gates run when a change touches `clients/<lang>/**`,
 `Ir/**` or `Targets/<Lang>/**`.
@@ -588,6 +608,12 @@ Gradle, Node or Java unless `NEXNET_TEST_LANGS` or `NEXNET_REQUIRE_SDKS=1` is se
   `InteropServer` (`NexNet.InteropServer`: one server with every endpoint kind), create the client with
   `Harness.CreateClientAsync(target, spec)` → `IClientUnderTest`, and assert on the server or through the client
   under test (invoke, pipes, channels, lists, scripted client nexus, `IPoolUnderTest` for pools).
+- **Try surface.** Op `tryInvoke` (interop-control-protocol.md §6.5.1) calls through the client's Try surface (hosts
+  use the generated scaffolding's `tryInvokeByName`) and answers with the try result object `{state, name, result,
+  error, disconnectReason, thrown}`; client failures are a `state`, never an error. C#: `IRemoteInvoker.TryInvokeAsync`
+  → `RemoteTryResult` (`Interop.Abstractions`; default throws `NotSupportedException`), reached through the remote
+  proxy's `Try` accessor. Every host implements it (no hello capability). The §6.5.1 table lists the `state` and
+  `thrown.kind` every language must report for the same failure; `size`, `limit` and message texts are not compared.
 - **Drivers.** `InProc/`: the C# client in process. `Remote/`: drives a language host over the JSON control protocol
   (`docs/internals/interop-control-protocol.md`); `Hosts/`: launches, pools, supervises and restarts host processes
   (`host.json` launch config, `HostBuildCommands`), with a per-test leak audit (`LeakReport`).
@@ -639,7 +665,7 @@ Spec: [docs/internals/protocol-specification.md](docs/internals/protocol-specifi
 
 ### Generated Code
 - `CreateServer(config, nexusFactory)` / `CreateClient(config, nexus)` factory methods
-- Proxy implementations with method invokers
+- Proxy implementations with method invokers, plus the non-throwing `Try` surface (`Proxy.Try.Method(...)` -> `NexusResult`/`NexusResult<T>`/`NexusSendResult`)
 - Collection property getters/setters
 
 ---

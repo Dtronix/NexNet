@@ -214,6 +214,51 @@ stall the connection. Exceptions (all unchecked):
 Client nexus methods run on the **invocation executor**. Override `onInvocationException(exception, methodId)` to send
 your own `NexusRemoteError` to the server instead of the exception's details.
 
+### Non-throwing calls (`tryCall`)
+
+`proxy.tryCall()` returns the proxy's Try surface, the counterpart of the C# `Proxy.Try` (see
+[Hub Invocations: Results Without Exceptions](hub-invocations.md#results-without-exceptions-try)). Its methods take
+the same parameters as the proxy's and return the outcome as a value: the future never completes exceptionally for a
+network, remote, send or cancellation outcome.
+
+| C# method returns | `tryCall()` method returns |
+|---|---|
+| `ValueTask<T>` | `CompletableFuture<NexusResult<T>>` |
+| `ValueTask` | `CompletableFuture<NexusResult<Void>>` (value null) |
+| `void` | `CompletableFuture<NexusSendResult>` |
+
+Pipe and channel methods and collections have no `tryCall()` member.
+
+```java
+NexusResult<List<ChatMessage>> result = client.proxy().tryCall().history(50).join();
+switch (result.state()) {
+    case SUCCESS:
+        show(result.value());
+        break;
+    case REMOTE_ERROR:
+        log(result.remoteErrorCode() + ": " + result.remoteMessage());
+        break;
+    case DISCONNECTED:
+        log("Disconnected: " + result.disconnectReason());
+        break;
+    default:
+        log(result.toString());
+}
+
+NexusSendResult sent = client.proxy().tryCall().send("hello").join(); // SENT: written to the session
+```
+
+- `NexusResultState`: `SUCCESS` (0), `REMOTE_ERROR` (1), `UNAUTHORIZED` (2), `CANCELED` (3), `DISCONNECTED` (4),
+  `NOT_CONNECTED` (5), `TOO_LARGE` (6), `LOCAL_FAILURE` (7). `NexusSendState`: `SENT` (0), `DISCONNECTED`,
+  `NOT_CONNECTED`, `TOO_LARGE`, `LOCAL_FAILURE`. `code()` returns the number, the same in every language.
+- `error()` is null on success and otherwise a `NexusCallError`: `code()`, `remoteType()`, `remoteMessage()` for
+  `REMOTE_ERROR`; `size()`, `limit()` for `TOO_LARGE`; `cause()`, the exception, for `LOCAL_FAILURE`.
+  `disconnectReason()` is set for `DISCONNECTED`.
+- `getValueOrThrow()` and `throwIfFailed()` throw exactly what the regular method's future fails with in the same
+  situation (the table above), built when they are called.
+- Results have no public constructors.
+- A method or collection named `tryCall`, in a nexus that targets Java, is NEXNET041.
+
 ## 7. Cancellation
 
 A C# `CancellationToken` parameter gives two overloads: one without it and one taking the runtime's
@@ -230,6 +275,9 @@ try (CancellationTokenSource cts = new CancellationTokenSource()) {
 - Canceled before the call is sent: the future fails with `CancellationException` and nothing is sent.
 - Canceled after: the future completes canceled at once and the server method's `CancellationToken` is canceled.
 - `future.cancel(true)` on a returned future also cancels the call on the server.
+- A `tryCall()` call does not fail when canceled: its future completes normally with a `CANCELED` result, by the
+  token or by its own `cancel(...)` (which then returns true; `isCancelled()` stays false). The cancellation reaches
+  the server the same way. A fire-and-forget Try future cannot be canceled.
 - In a client nexus method, the `CancellationToken` parameter is canceled when the server cancels the call or the
   session ends.
 

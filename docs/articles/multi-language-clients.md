@@ -212,6 +212,7 @@ harness (`src/NexNet.Interop/ClientLanguages.cs`).
 | Feature | C# | Java | JavaScript (Node) | JavaScript (browser) |
 |---|---|---|---|---|
 | Invocations (void, result, cancellation), client nexus methods | Yes | Yes | Yes | Yes |
+| Non-throwing results (C# `Proxy.Try`, Java `tryCall()`, JavaScript `results`) | Yes | Yes | Yes | Yes |
 | Duplex pipes, channels | Yes | Yes | Yes | Yes |
 | Synchronized collections (all modes) | Yes | Yes | Yes | Yes |
 | Greeting token authentication (`Authenticate`) | Yes | Yes | Yes | Yes |
@@ -445,7 +446,7 @@ endpoints apart through `Context.Endpoint`.
 | ID | Severity | Meaning |
 |---|---|---|
 | NEXNET040 | Error | A type used by an export cannot be represented in an opted-in language |
-| NEXNET041 | Error | A name collides in an opted-in language, or two exports have the same namespace and name (give each `NexusClientExport` a distinct `Name`) |
+| NEXNET041 | Error | A name collides in an opted-in language, or two exports have the same namespace and name (give each `NexusClientExport` a distinct `Name`). This includes a method or collection named like a proxy's Try accessor: `tryCall` in Java, `results` in JavaScript |
 | NEXNET042 | Error | A nexus interface declares two methods with the same name, including one inherited from another interface. Applies to every nexus, exported or not; a `NexusClientExport` with duplicate names is skipped |
 | NEXNET043 | Error | `Targets` is set on a client nexus |
 | NEXNET044 | Warning | A nexus opts in to a language that has no output directory (`NexNet<Lang>OutputDir` or a `NexNetTarget` with `OutputDir`); nothing is generated for it |

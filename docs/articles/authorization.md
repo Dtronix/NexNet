@@ -81,6 +81,16 @@ catch (ProxyUnauthorizedException)
 }
 ```
 
+Through the proxy's non-throwing `Try` surface, the same refusal is a result instead of an exception (see [Hub Invocations: Results Without Exceptions](hub-invocations.md#results-without-exceptions-try)):
+
+```csharp
+NexusResult result = await client.Proxy.Try.AdminOnly();
+if (result.State == NexusResultState.Unauthorized)
+{
+    // Server denied the invocation
+}
+```
+
 ## Authorization Results
 
 | Result | Behavior |
