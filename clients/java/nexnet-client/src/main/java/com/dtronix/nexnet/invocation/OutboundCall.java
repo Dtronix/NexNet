@@ -151,6 +151,15 @@ abstract class OutboundCall<R, F> extends CompletableFuture<F> {
         return outcome >= 0 || isDone();
     }
 
+    /**
+     * The recorded outcome. Its fields were written before it (under this), so they are visible after this read.
+     *
+     * @return the state code, or -1 when no outcome was recorded
+     */
+    final int recordedOutcome() {
+        return outcome;
+    }
+
     /** Whether the call ended canceled by its caller or the session (the stream of its argument stops). */
     final boolean canceledOrClosed() {
         int current = outcome;
@@ -186,8 +195,11 @@ abstract class OutboundCall<R, F> extends CompletableFuture<F> {
         return false;
     }
 
-    /** The call of a proxy method: completes with the value, or exceptionally as the runtime contract describes. */
-    static final class Throwing<R> extends OutboundCall<R, R> {
+    /**
+     * The call of a proxy method: completes with the value, or exceptionally as the runtime contract describes. Not
+     * final so that a test can hold {@link #deliver} between recording and delivering an outcome.
+     */
+    static class Throwing<R> extends OutboundCall<R, R> {
         Throwing(InvocationRuntime runtime, int methodId, @Nullable Formatter<R> formatter) {
             super(runtime, methodId, formatter);
         }
@@ -207,8 +219,17 @@ abstract class OutboundCall<R, F> extends CompletableFuture<F> {
          */
         @Override
         public boolean cancel(boolean mayInterruptIfRunning) {
-            // As CompletableFuture.cancel: true also when the call had already ended canceled.
-            return cancelCall() || isCancelled();
+            if (cancelCall()) {
+                return true;
+            }
+            // Another outcome was recorded first. It counts as completed from the moment it was recorded: if it is
+            // not delivered yet, deliver it here (the second delivery is a no-op), so that, as CompletableFuture.cancel
+            // on master, the future is done on return and the result is true when it ended canceled.
+            int recorded = recordedOutcome();
+            if (recorded >= 0 && !isDone()) {
+                deliver(recorded);
+            }
+            return isCancelled();
         }
     }
 

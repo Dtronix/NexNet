@@ -712,9 +712,26 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
             }
         } else if (sendCancellation) {
             // Sent: tell the server. The id stays reserved until its result arrives, which is then discarded.
-            session.controlSender().requestInvocationCancellation(id);
+            requestCancellation(call, id);
         }
         // SENDING: the send lane or the stream sees the cancellation when it finishes.
+    }
+
+    /**
+     * Sends {@code InvocationCancellation} for a sent call, unless its result already arrived: the result released
+     * the id, which may then belong to a new call. A result read on the reader thread releases the id before the
+     * call is completed on the callback executor, so a cancel can still win the call after that.
+     */
+    private void requestCancellation(OutboundCall<?, ?> call, int id) {
+        boolean holdsId;
+        synchronized (lock) {
+            holdsId = outstanding.get(id) == call;
+        }
+        // Not sent under the lock (the session takes its own). A new call gets this id only after every other id
+        // was allocated (ids are allocated in sequence), so the id cannot change hands in between in practice.
+        if (holdsId) {
+            session.controlSender().requestInvocationCancellation(id);
+        }
     }
 
     /** Runs on the send lane once the call has credit. */
@@ -764,7 +781,7 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         if (body.length <= Frame.MAX_BODY_LENGTH) {
             CompletableFuture<Void> written = session.send(Frame.of(MessageTypes.INVOCATION, body));
             if (call.markSent()) {
-                session.controlSender().requestInvocationCancellation(id);
+                requestCancellation(call, id);
             }
             int sentId = id;
             written.whenComplete((v, error) -> {
@@ -787,7 +804,7 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
             switch (end) {
                 case SENT:
                     if (call.markSent()) {
-                        session.controlSender().requestInvocationCancellation(streamId);
+                        requestCancellation(call, streamId);
                     }
                     break;
                 case CANCELED:

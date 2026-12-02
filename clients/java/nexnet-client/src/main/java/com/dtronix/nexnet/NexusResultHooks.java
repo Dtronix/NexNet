@@ -16,6 +16,8 @@ public final class NexusResultHooks {
     public static final int CANCELED_BEFORE_SEND = 1;
     /** A {@code CANCELED} call the server answered with {@code Canceled}. */
     public static final int CANCELED_BY_SERVER = 2;
+    /** The message of a streamed argument the server refused ({@link NexusBusyException}). */
+    public static final String REFUSED_ARGUMENT_MESSAGE = "The server has no room for the argument right now.";
 
     private NexusResultHooks() {
     }
@@ -60,12 +62,40 @@ public final class NexusResultHooks {
      */
     public static NexusSendResult sendResult(int state, long size, long limit, @Nullable Throwable cause,
                                              DisconnectReason reason) {
+        return sendResult(state, size, limit, cause, reason, false);
+    }
+
+    /**
+     * Creates the result of a fire-and-forget call.
+     *
+     * @param state the {@link NexusSendState} code
+     * @param size the size of a {@code TOO_LARGE}, else -1
+     * @param limit the limit of a {@code TOO_LARGE}, else -1
+     * @param cause the exception of a {@code LOCAL_FAILURE}
+     * @param reason the disconnect reason of a {@code DISCONNECTED}
+     * @param refusedTooLarge a {@code TOO_LARGE} for a streamed argument the server refused with {@code MessageAbort}
+     *        {@code TooLarge}: {@link NexusSendResult#throwIfFailed()} throws {@link #refusedArgument()}
+     * @return the result
+     */
+    public static NexusSendResult sendResult(int state, long size, long limit, @Nullable Throwable cause,
+                                             DisconnectReason reason, boolean refusedTooLarge) {
         NexusSendState sendState = NexusSendState.fromCode(state);
         if (sendState == NexusSendState.SENT) {
-            return new NexusSendResult(sendState, null, DisconnectReason.NONE);
+            return new NexusSendResult(sendState, null, DisconnectReason.NONE, false);
         }
         return new NexusSendResult(sendState, error(state, null, null, null, size, limit, cause),
-            sendState == NexusSendState.DISCONNECTED ? reason : DisconnectReason.NONE);
+            sendState == NexusSendState.DISCONNECTED ? reason : DisconnectReason.NONE,
+            refusedTooLarge && sendState == NexusSendState.TOO_LARGE);
+    }
+
+    /**
+     * The exception of a streamed fire-and-forget argument the server refused with {@code MessageAbort}
+     * {@code TooLarge}: the fire-and-forget surface reports every refusal as busy. A new exception per call.
+     *
+     * @return the exception
+     */
+    public static NexusBusyException refusedArgument() {
+        return new NexusBusyException(REFUSED_ARGUMENT_MESSAGE);
     }
 
     private static NexusCallError error(int state, @Nullable Integer code, @Nullable String remoteType,

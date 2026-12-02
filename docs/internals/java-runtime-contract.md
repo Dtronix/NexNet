@@ -397,7 +397,7 @@ Try future completes once the outcome is known:
 | Framed body larger than `sendMaxMessageSize()` (streamed path) | logged at `DEBUG` | `TOO_LARGE` |
 | The frame is written and flushed, or the streamed argument fully queued | returns at once | `SENT` (written to the session; it does not mean the method ran) |
 | Session closed while waiting for credit or while sending | logged at `DEBUG` (the `invokeIgnoreReturn` future fails with the `CancellationException`/`SessionClosedException` of the result table) | `DISCONNECTED`, reason |
-| Streamed argument refused by `MessageAbort` | logged at `DEBUG` (`NexusBusyException` for either reason) | `TOO_LARGE` for reason `TooLarge`, `LOCAL_FAILURE` with `cause` `NexusBusyException` for `Busy`; the send lane passes the abort reason on |
+| Streamed argument refused by `MessageAbort` | logged at `DEBUG` (the `invokeIgnoreReturn` future fails with `NexusBusyException("The server has no room for the argument right now.")` for either reason) | `TOO_LARGE` (`size` 0, `limit` = `sendMaxMessageSize()`) for reason `TooLarge`, `LOCAL_FAILURE` with `cause` that `NexusBusyException` for `Busy`; the send lane passes the abort reason on. `throwIfFailed()` throws the `NexusBusyException` for both |
 
 Pipe and channel methods, `invokeIgnoreReturn` and collections are unchanged.
 
@@ -412,28 +412,39 @@ situation: same class, message and cause.
 | `CANCELED` | `new CancellationException(message)`, the message of the row it came from: "The invocation was canceled before it was sent.", "The server canceled the invocation.", or none for a cancel after the call started. The result keeps which one (package-private) |
 | `DISCONNECTED` | `new CancellationException("The session closed.")` whose cause is `new SessionClosedException(disconnectReason)` |
 | `NOT_CONNECTED` | `new IllegalStateException("The client is not connected.")` |
-| `TOO_LARGE` | `new NexusMessageTooLargeException(size, limit)` |
+| `TOO_LARGE` | `new NexusMessageTooLargeException(size, limit)`; for a `NexusSendResult` of a streamed argument refused by `MessageAbort` `TooLarge`, `new NexusBusyException("The server has no room for the argument right now.")` |
 | `LOCAL_FAILURE` | `cause()`, rethrown as is (every cause the runtime records is unchecked) |
 
 `NexusSendResult.throwIfFailed()` uses the same table: `NOT_CONNECTED`, `TOO_LARGE` and an argument writer failure
-throw what `invokeVoid` throws today, and `DISCONNECTED` throws what the `invokeIgnoreReturn` future fails with.
+throw what `invokeVoid` throws today, and `DISCONNECTED` and a refused streamed argument throw what the
+`invokeIgnoreReturn` future fails with. A refused argument's `TOO_LARGE` result keeps that it was refused
+(package-private), so `throwIfFailed()` throws a new `NexusBusyException` (through
+`NexusResultHooks.refusedArgument()`, which the throwing future also uses) rather than `NexusMessageTooLargeException`;
+for `Busy` the `LOCAL_FAILURE` cause is already that exception.
 
 **One mapping in the completion code.** The runtime computes a call's outcome once, where it completes the call
-today (`completeCall`, `onClosed`, the credit-gate close callback, `sendCall`, `onSendFailed`, `onAbort`,
-`completeLater`, `ClientProxyInvoker.failed`, the fire-and-forget send completion), with one package-private mapping
-function that records the state, the value and the error fields on the call. A throwing call then completes with the
-value, or exceptionally with the exception the table above builds (through the same function `getValueOrThrow()`
-uses; cancellations still go through `OutboundCall.completeCanceled`). A Try call completes normally with a
+today (`completeCall`, `onClosed`, the credit-gate close callback, `sendCall`, `onSendFailed`, `onAbort`, the
+callback-executor hand-off `InvocationRuntime.later`, `ClientProxyInvoker.failed`, the fire-and-forget send
+completion), with one package-private mapping function, `OutboundCall.finish` (`OutboundSend.finish` for
+fire-and-forget), that records the state, the value and the error fields on the call. It is reached through
+`succeed`, `remoteError`, `unauthorized`, `canceled(kind)`, `disconnected`, `notConnected`, `tooLarge` and
+`localFailure` (`OutboundSend`: `sent`, `disconnected`, `notConnected`, `tooLarge`, `localFailure`, `refused`); a
+caller's `cancel` goes through `OutboundCall.cancelCall`. A throwing call then completes with the value, or
+exceptionally with the exception the table above builds (through the same function `getValueOrThrow()` uses,
+`NexusResultHooks.exception`; cancellations included). A Try call completes normally with a
 `NexusResult`/`NexusSendResult` built from the same fields. The throwing path is not built on the Try path: no
 dependent future, no extra stage per call, no `NexusResult` allocated for a throwing call. Both complete on the
-callback executor, as today. When two outcomes race (a cancel and the session closing), the first to complete the
-call wins, as today.
+callback executor, as today. When two outcomes race (a cancel and the session closing), the first to be recorded
+wins, as today. A recorded outcome counts as the completion: a throwing future's `cancel` that finds an outcome
+recorded but not yet delivered delivers it itself and returns `isCancelled()`, as `CompletableFuture.cancel` after
+that completion would (true when the exception is a `CancellationException`: `CANCELED`, `DISCONNECTED`).
 
 **Cancelling a Try future.** The Try future of a result method is an `OutboundCall`-like subclass of
 `CompletableFuture` whose `cancel(boolean)` does what cancel does today (removes the credit waiter, or sends
-`InvocationCancellation` for a sent call and keeps its id reserved until the late result is consumed) but completes
-the future **normally** with a `CANCELED` result. It returns true when it completed the future, false when the future
-was already done. `isCancelled()` stays false and `isCompletedExceptionally()` false. A token registration cancels
+`InvocationCancellation` for a sent call and keeps its id reserved until the late result is consumed; no
+`InvocationCancellation` once the result has released the id, on either surface, since the id may then be another
+call's) but completes the future **normally** with a `CANCELED` result. It returns true when it completed the future,
+false when the future was already done. `isCancelled()` stays false and `isCompletedExceptionally()` false. A token registration cancels
 through the same method. The Try future of a fire-and-forget method cannot be canceled: its `cancel` returns false
 and does nothing (a fire-and-forget invocation has no cancellation today). A caller that completes a returned future
 itself (`complete`, `completeExceptionally`, `obtrude*`) is outside this contract.

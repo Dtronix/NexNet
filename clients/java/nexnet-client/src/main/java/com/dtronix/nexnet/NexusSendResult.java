@@ -9,17 +9,23 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>{@link #throwIfFailed()} throws what the fire-and-forget method throws in the same situation ({@code NOT_CONNECTED},
  * {@code TOO_LARGE}, an argument writer failure), and for {@code DISCONNECTED} the {@code CancellationException}
- * whose cause is a {@code SessionClosedException}.
+ * whose cause is a {@code SessionClosedException}. A streamed argument the server refused is {@code TOO_LARGE} (size 0)
+ * for the abort reason {@code TooLarge} and {@code LOCAL_FAILURE} for {@code Busy}; for both, as the fire-and-forget
+ * method, it throws a {@code NexusBusyException}.
  */
 public final class NexusSendResult {
     private final NexusSendState state;
     private final @Nullable NexusCallError error;
     private final DisconnectReason disconnectReason;
+    // A TOO_LARGE for a streamed argument the server refused: the fire-and-forget method throws NexusBusyException.
+    private final boolean refusedTooLarge;
 
-    NexusSendResult(NexusSendState state, @Nullable NexusCallError error, DisconnectReason disconnectReason) {
+    NexusSendResult(NexusSendState state, @Nullable NexusCallError error, DisconnectReason disconnectReason,
+                    boolean refusedTooLarge) {
         this.state = state;
         this.error = error;
         this.disconnectReason = disconnectReason;
+        this.refusedTooLarge = refusedTooLarge;
     }
 
     /**
@@ -67,6 +73,9 @@ public final class NexusSendResult {
         NexusCallError e = error;
         if (state == NexusSendState.SENT || e == null) {
             return;
+        }
+        if (refusedTooLarge) {
+            throw NexusResultHooks.refusedArgument();
         }
         throw NexusResultHooks.exception(state.code(), null, null, null, e.size(), e.limit(), e.cause(),
             disconnectReason, NexusResultHooks.CANCELED_AFTER_START);

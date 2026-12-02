@@ -18,7 +18,7 @@ import org.jspecify.annotations.Nullable;
  */
 abstract class OutboundSend<F> extends CompletableFuture<F> {
     /** The message of a streamed argument the server refused. */
-    static final String BUSY_MESSAGE = "The server has no room for the argument right now.";
+    static final String BUSY_MESSAGE = NexusResultHooks.REFUSED_ARGUMENT_MESSAGE;
 
     private static final int SENT = NexusSendState.SENT.code();
     private static final int DISCONNECTED = NexusSendState.DISCONNECTED.code();
@@ -94,7 +94,7 @@ abstract class OutboundSend<F> extends CompletableFuture<F> {
                 super.complete(null);
             } else if (refusedTooLarge) {
                 // The fire-and-forget surface reports a refused argument as busy, whatever the abort reason.
-                super.completeExceptionally(new NexusBusyException(BUSY_MESSAGE));
+                super.completeExceptionally(NexusResultHooks.refusedArgument());
             } else {
                 super.completeExceptionally(NexusResultHooks.exception(state, null, null, null, size, limit, cause,
                     reason, NexusResultHooks.CANCELED_AFTER_START));
@@ -109,7 +109,7 @@ abstract class OutboundSend<F> extends CompletableFuture<F> {
     static final class Try extends OutboundSend<NexusSendResult> {
         @Override
         void deliver(int state) {
-            super.complete(NexusResultHooks.sendResult(state, size, limit, cause, reason));
+            super.complete(NexusResultHooks.sendResult(state, size, limit, cause, reason, refusedTooLarge));
         }
 
         /**

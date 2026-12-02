@@ -46,6 +46,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -373,6 +374,95 @@ class TryInvocationTest {
         peer.send(MessageTypes.INVOCATION_RESULT, array(2, 1));
         assertTrue(awaitTry(next).isSuccess());
         assertEquals(0, runtime.reservedIdCount());
+    }
+
+    @Test
+    void aCancelAfterTheResultReleasedTheIdSendsNoCancellation() throws Exception {
+        connect();
+        CompletableFuture<byte[]> throwing = runtime.invoke(1, TestCodec.args(SMALL_ARGS), TestCodec.BYTES, null);
+        assertEquals(1, idOf(peer.expect(MessageTypes.INVOCATION)));
+        CompletableFuture<NexusResult<byte[]>> tryCall = runtime.tryInvoke(1, TestCodec.args(SMALL_ARGS),
+            TestCodec.BYTES, null);
+        assertEquals(2, idOf(peer.expect(MessageTypes.INVOCATION)));
+        // Hold the callback executor so the results are read (ids released) but not delivered.
+        CountDownLatch hold = new CountDownLatch(1);
+        callbacks.execute(() -> {
+            try {
+                hold.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        peer.send(MessageTypes.INVOCATION_RESULT, array(1, 1));
+        peer.send(MessageTypes.INVOCATION_RESULT, array(2, 1));
+        waitFor(() -> runtime.reservedIdCount() == 0);
+        // The cancels win (the results are not delivered yet), but the ids are no longer the calls'.
+        assertTrue(throwing.cancel(true));
+        assertTrue(tryCall.cancel(true));
+        hold.countDown();
+        assertInstanceOf(CancellationException.class, failure(throwing));
+        assertEquals(NexusResultState.CANCELED, awaitTry(tryCall).state());
+        // A cancellation requested before the next invocation was queued is written no later than that batch, so
+        // the second invocation proves none was sent.
+        for (int i = 0; i < 2; i++) {
+            CompletableFuture<Void> next = runtime.invokeTask(2, ArgumentWriter.NONE, null);
+            Peer.Msg msg = peer.expect(MessageTypes.INVOCATION);
+            peer.send(MessageTypes.INVOCATION_RESULT, array(idOf(msg), 1));
+            await(next);
+        }
+    }
+
+    @Test
+    void cancelBetweenRecordingAndDeliveringAnOutcomeAnswersAsCompletableFutureCancel() throws Exception {
+        connect();
+        // The session's end (DISCONNECTED, a CancellationException): cancel returns true, as master's
+        // CompletableFuture.cancel after completeExceptionally(CancellationException), and the future is done.
+        HeldCall<Void> closed = new HeldCall<>(runtime);
+        Thread closer = new Thread(() -> closed.disconnected(DisconnectReason.GRACEFUL));
+        closer.start();
+        assertTrue(closed.entered.await(5, TimeUnit.SECONDS));
+        assertTrue(closed.cancel(true));
+        assertTrue(closed.isCancelled());
+        Throwable thrown = failure(closed);
+        assertEquals("The session closed.", thrown.getMessage());
+        assertInstanceOf(SessionClosedException.class, thrown.getCause());
+        closed.release.countDown();
+        closer.join(5_000);
+
+        // A result: cancel returns false and the future has the value.
+        HeldCall<String> succeeded = new HeldCall<>(runtime);
+        Thread completer = new Thread(() -> succeeded.succeed("v"));
+        completer.start();
+        assertTrue(succeeded.entered.await(5, TimeUnit.SECONDS));
+        assertFalse(succeeded.cancel(true));
+        assertFalse(succeeded.isCancelled());
+        assertEquals("v", succeeded.getNow(null));
+        succeeded.release.countDown();
+        completer.join(5_000);
+    }
+
+    /** A throwing call whose first delivery waits on {@code release}, after the outcome was recorded. */
+    static final class HeldCall<R> extends OutboundCall.Throwing<R> {
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        private final Thread owner = Thread.currentThread();
+
+        HeldCall(InvocationRuntime runtime) {
+            super(runtime, 1, null);
+        }
+
+        @Override
+        void deliver(int state) {
+            if (Thread.currentThread() != owner && entered.getCount() > 0) {
+                entered.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            super.deliver(state);
+        }
     }
 
     @Test
@@ -756,16 +846,15 @@ class TryInvocationTest {
         assertEquals(NexusSendState.TOO_LARGE, refused.state());
         assertEquals(0, refused.error().size());
         assertEquals(session.sendMaxMessageSize(), refused.error().limit());
-        assertInstanceOf(NexusMessageTooLargeException.class,
-            assertThrows(RuntimeException.class, refused::throwIfFailed));
         afterRefusal(transport, 1);
 
-        // The throwing surface reports a refusal as busy, whatever the reason.
+        // The throwing surface reports a refusal as busy, whatever the reason, and throwIfFailed throws the same.
         CompletableFuture<Void> ignoreReturn = runtime.invokeIgnoreReturn(3, 1, args);
         refuse(transport, 1);
         Throwable busy = failure(ignoreReturn);
         assertInstanceOf(NexusBusyException.class, busy);
         assertEquals("The server has no room for the argument right now.", busy.getMessage());
+        assertSameFailure(busy, assertThrows(NexusBusyException.class, refused::throwIfFailed));
         afterRefusal(transport, 2);
 
         CompletableFuture<NexusSendResult> busySend = runtime.tryInvokeVoid(3, TestCodec.args(args));
@@ -773,6 +862,7 @@ class TryInvocationTest {
         NexusSendResult busyResult = awaitTry(busySend);
         assertEquals(NexusSendState.LOCAL_FAILURE, busyResult.state());
         assertSameFailure(busy, assertInstanceOf(NexusBusyException.class, busyResult.error().cause()));
+        assertSameFailure(busy, assertThrows(NexusBusyException.class, busyResult::throwIfFailed));
         afterRefusal(transport, 3);
     }
 
