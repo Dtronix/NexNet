@@ -375,8 +375,9 @@ internal sealed class InProcInvoker : IRemoteInvoker
                 ["code"] = remote?.RemoteErrorCode,
                 ["remoteType"] = remote?.RemoteExceptionType,
                 ["remoteMessage"] = remote?.RemoteMessage,
-                ["size"] = tooLarge?.Size,
-                ["limit"] = tooLarge?.Limit,
+                // int in section 6.5.1: a size or limit never exceeds int (MaxMessageSize is an int).
+                ["size"] = tooLarge == null ? null : checked((int)tooLarge.Size),
+                ["limit"] = tooLarge == null ? null : checked((int)tooLarge.Limit),
                 ["cause"] = state == (int)NexusResultState.LocalFailure && error != null ? ControlErrors.FromException(error) : null,
             };
         }
