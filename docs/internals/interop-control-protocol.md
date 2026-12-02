@@ -362,6 +362,12 @@ scope, with `Canceled` (§5). A pending `tryInvoke` counts in `pendingInvocation
 | The client is not connected when the call is made | 5 | `Disconnected` |
 | The arguments exceed the server's `MaxMessageSize` | 6 | `TooLarge` |
 | A local failure (argument or result that cannot be serialized, invalid result state, a refused `Busy` argument) | 7 | the kind of the stored error |
+| The server refuses a fire-and-forget method's streamed argument (`MessageAbort`) while the client is still sending it | 6 for `TooLarge`, 7 for `Busy` | the kind of the stored error |
+| Every invocation id is held by an outstanding call | 7 | the kind of the stored error |
+
+A refused fire-and-forget argument is reported only while its stream is in progress; a refusal that arrives after
+the last chunk was written reports 0 (`Sent`). The C# throwing surface (`invoke`) does not report the refusal of a
+fire-and-forget argument: the call has already returned, as before the Try surface.
 
 `error.size`, `error.limit` and the text of `cause` and `thrown.message` differ between runtimes and are not compared
 across languages.

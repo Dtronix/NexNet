@@ -140,6 +140,15 @@ internal interface INexusSession : ISessionMessenger
         => new(true);
 
     /// <summary>
+    /// Gives back a credit <see cref="TakeInvocationCredit"/> took for an invocation that is not sent after all
+    /// (no invocation id was free), so the credit is not lost.
+    /// </summary>
+    /// <remarks>Sessions without invocation flow control (test doubles) took no credit and do nothing.</remarks>
+    void ReturnUnsentInvocationCredit()
+    {
+    }
+
+    /// <summary>
     /// The second half of <see cref="SendInvocation{TMessage}"/>: sends an invocation whose credit
     /// <see cref="TakeInvocationCredit"/> took.
     /// </summary>

@@ -164,8 +164,20 @@ internal class SessionInvocationStateManager : ISessionInvocationStateManager
             return;
         }
 
+        // Every id is held by an outstanding call: nothing is sent, so the credit goes back. The Try surface
+        // reports LocalFailure carrying the exception, the throwing surface throws it.
+        try
+        {
+            message.InvocationId = GetNextId(true);
+        }
+        catch (InvalidOperationException e)
+        {
+            session.ReturnUnsentInvocationCredit();
+            state.TrySetException(e);
+            return;
+        }
+
         // The credit is spent from here on, so the invocation is always written.
-        message.InvocationId = GetNextId(true);
 
         state.InvocationId = message.InvocationId;
         state.Owner = this;
@@ -317,6 +329,16 @@ internal class SessionInvocationStateManager : ISessionInvocationStateManager
 
         state.TrySetException(exception);
     }
+
+    /// <summary>
+    /// The failure of an argument the peer refused with a <c>MessageAbort</c>: <see cref="NexusBusyException"/> for
+    /// <see cref="LargeMessageAbortReason.Busy"/>, otherwise <see cref="NexusMessageTooLargeException"/> (the peer does
+    /// not say the size).
+    /// </summary>
+    internal static Exception RefusedArgumentException(LargeMessageAbortReason reason, int sendMaxMessageSize)
+        => reason == LargeMessageAbortReason.Busy
+            ? new NexusBusyException("The peer has no room for the argument right now.")
+            : new NexusMessageTooLargeException(0, sendMaxMessageSize);
 
     public void ReleaseId(ushort invocationId)
     {

@@ -709,6 +709,118 @@ internal class TryInvocationResultTests : BaseTests
         await Assert.That(exception!.Message).IsEqualTo(result.Error!.Message);
     }
 
+    // ----- Every invocation id held -----
+
+    private const string IdsExhaustedMessage = "All invocation IDs exhausted";
+
+    private static void ReserveAllIds(ISessionInvocationStateManager manager)
+    {
+        for (var i = 0; i <= ushort.MaxValue; i++)
+            manager.GetNextId(true);
+    }
+
+    private static void ReleaseAllIds(ISessionInvocationStateManager manager)
+    {
+        for (var i = 0; i <= ushort.MaxValue; i++)
+            manager.ReleaseId((ushort)i);
+    }
+
+    /// <summary>Counts the credits the manager takes and gives back.</summary>
+    private sealed class CreditCountingSession : SessionManagement.MockNexusSession, INexusSession
+    {
+        public int Taken;
+        public int Returned;
+
+        ValueTask<bool> INexusSession.TakeInvocationCredit(CancellationToken cancellationToken, TimeSpan? creditTimeout)
+        {
+            Interlocked.Increment(ref Taken);
+            return new ValueTask<bool>(true);
+        }
+
+        void INexusSession.ReturnUnsentInvocationCredit() => Interlocked.Increment(ref Returned);
+    }
+
+    [Test]
+    public async Task IdsExhausted_TryReportsLocalFailure_ThrowingThrows_CreditReturned()
+    {
+        var session = new CreditCountingSession();
+        var manager = new SessionInvocationStateManager(new NexNet.Pools.PoolManager(), null, session);
+        ReserveAllIds(manager);
+
+        var tryState = RegisteredInvocationState<int>.Rent();
+        var tryVersion = tryState.Version;
+        await manager.InvokeMethodWithResultCore(tryState, 0, Memory<byte>.Empty, session);
+        var result = await new ValueTask<NexusResult<int>>(tryState, tryVersion).AsTask().Timeout(T(1));
+        await Assert.That(result.State).IsEqualTo(NexusResultState.LocalFailure);
+        await Assert.That(result.Error).IsTypeOf<InvalidOperationException>();
+        await Assert.That(result.Error!.Message).IsEqualTo(IdsExhaustedMessage);
+        await Assert.That(Assert.Throws<InvalidOperationException>(() => result.GetValueOrThrow())).IsSameReferenceAs(result.Error);
+
+        var voidState = RegisteredInvocationState.Rent();
+        var voidVersion = voidState.Version;
+        await manager.InvokeMethodWithResultCore(voidState, 0, Memory<byte>.Empty, session);
+        var thrown = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
+            await new ValueTask(voidState, voidVersion).AsTask().Timeout(T(1)));
+        await Assert.That(thrown!.Message).IsEqualTo(IdsExhaustedMessage);
+
+        // Both took a credit and gave it back; nothing was registered or sent.
+        await Assert.That(session.Taken).IsEqualTo(2);
+        await Assert.That(session.Returned).IsEqualTo(2);
+        await Assert.That(manager.OutstandingCount).IsEqualTo(0);
+        await Assert.That(session.SentMessages.Count).IsEqualTo(0);
+
+        // Once an id is free again, the next call takes it.
+        manager.ReleaseId(1);
+        var next = RegisteredInvocationState<int>.Rent();
+        await manager.InvokeMethodWithResultCore(next, 0, Memory<byte>.Empty, session);
+        await Assert.That(next.InvocationId).IsEqualTo((ushort)1);
+        await Assert.That(session.Returned).IsEqualTo(2);
+        await Assert.That(session.SentMessages.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    [Transports(Type.Tcp)]
+    public async Task Try_IdsExhausted_ReportsLocalFailure_ThrowingThrows_SessionUsable(Type type)
+    {
+        var serverConfig = CreateServerConfig(type);
+
+        // One credit: a call after the failures completes only if the failed calls gave their credit back.
+        serverConfig.InvocationCredits = 1;
+        var (server, client, _) = CreateServerClient(serverConfig, CreateClientConfig(type));
+        server.OnNexusCreated = nexus =>
+        {
+            nexus.ServerTaskValueWithParamEvent = (_, data) => new ValueTask<int>(data * 2);
+            nexus.ServerTaskEvent = _ => ValueTask.CompletedTask;
+        };
+        await server.StartAsync().Timeout(T(TestTimeouts.Connect));
+        await client.ConnectAsync().Timeout(T(TestTimeouts.Connect));
+
+        var manager = client.Session!.SessionInvocationStateManager;
+        ReserveAllIds(manager);
+
+        var result = await client.Proxy.Try.ServerTaskValueWithParam(1).AsTask().Timeout(T(1));
+        await Assert.That(result.State).IsEqualTo(NexusResultState.LocalFailure);
+        await Assert.That(result.Error!.Message).IsEqualTo(IdsExhaustedMessage);
+
+        var voidResult = await client.Proxy.Try.ServerTask().AsTask().Timeout(T(1));
+        await Assert.That(voidResult.State).IsEqualTo(NexusResultState.LocalFailure);
+        var fromResult = Assert.Throws<InvalidOperationException>(() => voidResult.ThrowIfFailed());
+        await Assert.That(fromResult!.Message).IsEqualTo(IdsExhaustedMessage);
+
+        var thrown = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
+            await client.Proxy.ServerTaskValueWithParam(1).AsTask().Timeout(T(1)));
+        await Assert.That(thrown!.Message).IsEqualTo(IdsExhaustedMessage);
+        var thrownVoid = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
+            await client.Proxy.ServerTask().AsTask().Timeout(T(1)));
+        await Assert.That(thrownVoid!.Message).IsEqualTo(IdsExhaustedMessage);
+
+        await Assert.That(client.Session!.GetSnapshot().Invocations.OutboundCredits).IsEqualTo(1);
+
+        ReleaseAllIds(manager);
+        await Assert.That(await client.Proxy.ServerTaskValueWithParam(21).AsTask().Timeout(T(1))).IsEqualTo(42);
+        await Assert.That(client.State).IsEqualTo(ConnectionState.Connected);
+    }
+
     // ----- Entry points the generated surface does not reach -----
 
     // Method IDs of IServerNexus (declaration order; no [NexusMethod] IDs).
@@ -753,6 +865,100 @@ internal class TryInvocationResultTests : BaseTests
         var tooLarge = await invoker.ProxyTryInvokeMethodCore(ServerVoidWithParamId, arguments, InvocationFlags.None).AsTask().Timeout(T(1));
         await Assert.That(tooLarge.State).IsEqualTo(NexusSendState.TooLarge);
         await Assert.That(tooLarge.Error).IsTypeOf<NexusMessageTooLargeException>();
+    }
+
+    // IServerNexus.ServerData(byte[]), sent here as a fire-and-forget invocation: IServerNexus has no fire-and-forget
+    // method with a byte[] argument.
+    private const ushort ServerDataId = 11;
+
+    private static Memory<byte> BytesArgs(byte[] value)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new MsgPackWriter(buffer);
+        writer.WriteArrayHeader(1);
+        writer.WriteBinary(value);
+        writer.Flush();
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    [Test]
+    [Transports(Type.Tcp)]
+    public async Task Try_FireAndForgetStreamedArgumentRefusedBusy_ReportsLocalFailure_ThrowingReturns(Type type)
+    {
+        // Same budget as LargeValueTests: a held 900 KiB argument leaves no room for a second, so the server refuses
+        // the next one with MessageAbort Busy.
+        var serverConfig = CreateServerConfig(type);
+        serverConfig.MaxMessageSize = 1024 * 1024;
+        serverConfig.InvocationCredits = 4;
+        serverConfig.MaxPipes = 1;
+        serverConfig.PipeWindow = 64 * 1024;
+        serverConfig.SessionBudget = 1536 * 1024;
+
+        // While set, the client holds each argument chunk until the refusal released the call's id, so the refusal
+        // always arrives while the stream is in progress.
+        var holdChunks = 0;
+        var clientConfig = CreateClientConfig(type);
+        ISessionInvocationStateManager? manager = null;
+        clientConfig.InternalOnSend = (_, frame) =>
+        {
+            if (Volatile.Read(ref holdChunks) == 0 || frame[0] != (byte)MessageType.MessageChunk)
+                return;
+
+            // One id stays reserved by the held echo call.
+            var deadline = Environment.TickCount64 + 5000;
+            while (manager!.ReservedIdCount > 1 && Environment.TickCount64 < deadline)
+                Thread.Sleep(1);
+        };
+
+        var (server, client, _) = CreateServerClient(serverConfig, clientConfig);
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var received = new System.Collections.Concurrent.ConcurrentQueue<int>();
+        server.OnNexusCreated = nexus =>
+        {
+            nexus.ServerEchoEvent = async (_, data) =>
+            {
+                holding.TrySetResult();
+                await hold.Task;
+                return data;
+            };
+            nexus.ServerDataEvent = (_, data) =>
+            {
+                received.Enqueue(data.Length);
+                return ValueTask.CompletedTask;
+            };
+        };
+        await server.StartAsync().Timeout(T(TestTimeouts.Connect));
+        await client.ConnectAsync().Timeout(T(TestTimeouts.Connect));
+        manager = client.Session!.SessionInvocationStateManager;
+        IProxyInvoker invoker = client.Proxy;
+
+        // The method id is ServerData's: a small fire-and-forget call reaches it.
+        var small = await invoker.ProxyTryInvokeMethodCore(ServerDataId, BytesArgs(new byte[3]), InvocationFlags.None).AsTask().Timeout(T(1));
+        await Assert.That(small.State).IsEqualTo(NexusSendState.Sent);
+        await WaitUntil(() => received.Count == 1, T(1));
+
+        var first = client.Proxy.ServerEcho(new byte[900 * 1024]).AsTask();
+        await holding.Task.Timeout(T(5));
+
+        Volatile.Write(ref holdChunks, 1);
+        var refused = await invoker.ProxyTryInvokeMethodCore(ServerDataId, BytesArgs(new byte[900 * 1024]), InvocationFlags.None).AsTask().Timeout(T(5));
+        await Assert.That(refused.State).IsEqualTo(NexusSendState.LocalFailure);
+        await Assert.That(refused.Error).IsTypeOf<NexusBusyException>();
+        await Assert.That(Assert.Throws<NexusBusyException>(() => refused.ThrowIfFailed())).IsSameReferenceAs(refused.Error);
+
+        // The throwing surface returns as it did before the Try surface: the invocation was written.
+        await invoker.ProxyInvokeMethodCore(ServerDataId, BytesArgs(new byte[900 * 1024]), InvocationFlags.None).AsTask().Timeout(T(5));
+        Volatile.Write(ref holdChunks, 0);
+
+        // Neither refused argument ran; the session is fine.
+        hold.SetResult();
+        await Assert.That(await first.Timeout(T(5))).Count().IsEqualTo(900 * 1024);
+        var after = await invoker.ProxyTryInvokeMethodCore(ServerDataId, BytesArgs(new byte[900 * 1024]), InvocationFlags.None).AsTask().Timeout(T(5));
+        await Assert.That(after.State).IsEqualTo(NexusSendState.Sent);
+        await WaitUntil(() => received.Count == 2, T(5));
+        await Assert.That(received.ToArray()).IsEquivalentTo(new[] { 3, 900 * 1024 });
+        await Assert.That(client.State).IsEqualTo(ConnectionState.Connected);
     }
 
     public sealed class ThrowingValue;

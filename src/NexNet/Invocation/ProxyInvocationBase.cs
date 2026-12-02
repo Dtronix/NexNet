@@ -114,9 +114,10 @@ public abstract class ProxyInvocationBase : IProxyInvoker
 
     // Throwing view of SendCore. When the send completes synchronously (the usual case) nothing is allocated; an
     // asynchronous send allocates one box, as the async method this replaced did.
+    // A streamed argument the peer refuses is not reported here (as before the Try surface): the call has returned.
     private ValueTask ProxyInvokeMethodCoreInternal(ushort methodId, Memory<byte> serializedArguments, InvocationFlags flags, PooledArrayBufferWriter? argumentsOwner)
     {
-        var send = SendCore(methodId, serializedArguments, flags, argumentsOwner);
+        var send = SendCore(methodId, serializedArguments, flags, argumentsOwner, reportRefusal: false);
         if (!send.IsCompletedSuccessfully)
             return AwaitSend(send);
 
@@ -151,7 +152,7 @@ public abstract class ProxyInvocationBase : IProxyInvoker
     // Try view of SendCore. Never throws.
     private ValueTask<NexusSendResult> ProxyTryInvokeMethodCoreInternal(ushort methodId, Memory<byte> serializedArguments, InvocationFlags flags, PooledArrayBufferWriter? argumentsOwner)
     {
-        var send = SendCore(methodId, serializedArguments, flags, argumentsOwner);
+        var send = SendCore(methodId, serializedArguments, flags, argumentsOwner, reportRefusal: true);
         return send.IsCompletedSuccessfully
             ? new ValueTask<NexusSendResult>(send.Result)
             : AwaitTrySend(send);
@@ -165,9 +166,12 @@ public abstract class ProxyInvocationBase : IProxyInvoker
     /// Sends a fire-and-forget invocation and reports its outcome. Never throws: anything the throwing surface
     /// throws is the result's error.
     /// </summary>
+    // reportRefusal: true (the Try view) reports a streamed argument the peer refused while it was being sent as
+    // TooLarge or, for Busy, LocalFailure (the states Java and JavaScript report). False (the throwing view) reports it
+    // as sent, as before the Try surface.
     // Pooled: read exactly once, by the throwing or the Try view.
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<NexusSendResult> SendCore(ushort methodId, Memory<byte> serializedArguments, InvocationFlags flags, PooledArrayBufferWriter? argumentsOwner)
+    private async ValueTask<NexusSendResult> SendCore(ushort methodId, Memory<byte> serializedArguments, InvocationFlags flags, PooledArrayBufferWriter? argumentsOwner, bool reportRefusal)
     {
         // Verify if we are on the server or client.  Server will use the _sessionManager and the client will use _session.
         if (_sessionManager == null && _session?.State != ConnectionState.Connected)
@@ -221,7 +225,17 @@ public abstract class ProxyInvocationBase : IProxyInvoker
                         return new NexusSendResult(NexusSendState.Disconnected, null, ReasonOf(session));
                     }
 
-                    message.InvocationId = session.SessionInvocationStateManager.GetNextId(true);
+                    try
+                    {
+                        message.InvocationId = session.SessionInvocationStateManager.GetNextId(true);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // Every id is held: nothing is sent, so the credit goes back. Reported as a local failure.
+                        session.ReturnUnsentInvocationCredit();
+                        throw;
+                    }
+
                     try
                     {
                         await session.SendInvocationWithCredit(message).ConfigureAwait(false);
@@ -229,6 +243,16 @@ public abstract class ProxyInvocationBase : IProxyInvoker
                     finally
                     {
                         session.SessionInvocationStateManager.ReleaseId(message.InvocationId);
+                    }
+
+                    // The peer refused the argument while it was streamed: the method will not run.
+                    if (reportRefusal && message.ArgumentRefusal is { } refusal)
+                    {
+                        message.Dispose();
+                        var refused = SessionInvocationStateManager.RefusedArgumentException(refusal, session.SendMaxMessageSize);
+                        return refused is NexusMessageTooLargeException
+                            ? new NexusSendResult(NexusSendState.TooLarge, refused, DisconnectReason.None)
+                            : new NexusSendResult(NexusSendState.LocalFailure, refused, DisconnectReason.None);
                     }
 
                     break;
@@ -412,7 +436,7 @@ public abstract class ProxyInvocationBase : IProxyInvoker
                 return new ValueTask<NexusResult>(new NexusResult(NexusResultState.LocalFailure, failure, DisconnectReason.None));
             case ResultTarget.Sessions:
             {
-                var send = SendCore(methodId, serializedArguments, InvocationFlags.None, argumentsOwner);
+                var send = SendCore(methodId, serializedArguments, InvocationFlags.None, argumentsOwner, reportRefusal: true);
                 return send.IsCompletedSuccessfully
                     ? new ValueTask<NexusResult>(ToResult(send.Result))
                     : TryAwaitSessions(send);
@@ -561,7 +585,7 @@ public abstract class ProxyInvocationBase : IProxyInvoker
 
     private async ValueTask<NexusResult<TReturn>> TryInvokeOnSessions<TReturn>(ushort methodId, Memory<byte> serializedArguments, PooledArrayBufferWriter? argumentsOwner)
     {
-        var send = await SendCore(methodId, serializedArguments, InvocationFlags.None, argumentsOwner)
+        var send = await SendCore(methodId, serializedArguments, InvocationFlags.None, argumentsOwner, reportRefusal: true)
             .ConfigureAwait(false);
 
         // A failed send reports its own outcome; one sent to every session has no single result to return.

@@ -739,6 +739,9 @@ internal partial class NexusSession<TNexus, TProxy> : INexusSession<TProxy>, Lar
     public ValueTask<bool> TakeInvocationCredit(CancellationToken cancellationToken = default, TimeSpan? creditTimeout = null)
         => _outboundCredits.TryTake() ? new ValueTask<bool>(true) : WaitForInvocationCredit(cancellationToken, creditTimeout);
 
+    /// <inheritdoc />
+    public void ReturnUnsentInvocationCredit() => _outboundCredits.Release();
+
     // Pooled: every caller awaits it exactly once.
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<bool> WaitForInvocationCredit(CancellationToken cancellationToken, TimeSpan? creditTimeout)

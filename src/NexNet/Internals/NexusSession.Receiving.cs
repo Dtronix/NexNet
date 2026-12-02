@@ -848,14 +848,14 @@ internal partial class NexusSession<TNexus, TProxy>
 
                     // From the receiver of a stream this side is sending: stop it (the stream answers with Ack).
                     if (_outgoingLargeMessages.TryGetValue(abort.InvocationId | ((int)abort.Kind << 16), out var stream))
-                        stream.Abort();
+                        stream.Abort(abort.Reason);
 
-                    // A refused argument fails its call, which will not run.
+                    // A refused argument fails its call, which will not run. A fire-and-forget call has no state
+                    // here; its sender sees the refusal on the stream.
                     if (abort.Kind == LargeMessageKind.Argument)
                     {
-                        SessionInvocationStateManager.FailInvocation(abort.InvocationId, abort.Reason == LargeMessageAbortReason.Busy
-                            ? new NexusBusyException("The peer has no room for the argument right now.")
-                            : new NexusMessageTooLargeException(0, SendMaxMessageSize));
+                        SessionInvocationStateManager.FailInvocation(abort.InvocationId,
+                            global::NexNet.Invocation.SessionInvocationStateManager.RefusedArgumentException(abort.Reason, SendMaxMessageSize));
                     }
                 }
                 else
