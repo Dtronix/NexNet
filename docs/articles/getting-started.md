@@ -124,6 +124,14 @@ await client.Proxy.UpdateInfoAndWait(1, 2, "Custom Status");
 var status = await client.Proxy.GetStatus(42);
 ```
 
+A failed call throws. To get the outcome as a value instead, call the method through `client.Proxy.Try` (see [Hub Invocations: Results Without Exceptions](hub-invocations.md#results-without-exceptions-try)):
+
+```csharp
+NexusResult<int> result = await client.Proxy.Try.GetStatus(42);
+if (result.IsSuccess)
+    Console.WriteLine(result.Value);
+```
+
 ## Invocation concurrency
 
 `MaxConcurrentConnectionInvocations` limits how many invocations from one connection run at the same time on the side that **receives** them, so it is set on the receiving side's config (the server's config for calls from a client). It defaults to 2, or 32 with `SerializerOptions = NexusSerializerOptions.Trusted`. Further calls queue, up to `InvocationCredits`, and run as slots free; beyond that the caller waits for credit.

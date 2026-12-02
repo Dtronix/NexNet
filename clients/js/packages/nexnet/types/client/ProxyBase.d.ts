@@ -91,6 +91,31 @@ export declare class ProxyBase {
      */
     protected _invokeVoid(methodId: number, args: ArgumentsWriter | null): void;
     /**
+     * Invokes a method that returns `ValueTask` or `ValueTask<T>` through the Try surface (runtime contract §3.11):
+     * resolves with a {@link import('../invocation/results.js').NexusResult} and never rejects. Observes `signal` as
+     * {@link ProxyBase#_invoke} does; a canceled call resolves with `Canceled`, keeping `signal.reason` as
+     * `error.cause`.
+     *
+     * @template [T=void]
+     * @protected
+     * @param {number} methodId
+     * @param {ArgumentsWriter | null} args Null when the method has no parameters.
+     * @param {InvokeOptions<T>} [options]
+     * @returns {Promise<import('../invocation/results.js').NexusResult<T>>}
+     */
+    protected _tryInvoke<T = void>(methodId: number, args: ArgumentsWriter | null, options?: InvokeOptions<T>): Promise<import('../invocation/results.js').NexusResult<T>>;
+    /**
+     * Invokes a `void` (fire-and-forget) method through the Try surface (runtime contract §3.11): resolves with a
+     * {@link import('../invocation/results.js').NexusSendResult} once the invocation is handed to the session's write
+     * queue (`Sent`) or fails to be, and never rejects.
+     *
+     * @protected
+     * @param {number} methodId
+     * @param {ArgumentsWriter | null} args
+     * @returns {Promise<import('../invocation/results.js').NexusSendResult>}
+     */
+    protected _tryInvokeVoid(methodId: number, args: ArgumentsWriter | null): Promise<import('../invocation/results.js').NexusSendResult>;
+    /**
      * Invokes a method with a `INexusDuplexPipe` parameter (`IgnoreReturn | DuplexPipe`). Resolves once sent;
      * use `pipe.ready`/`pipe.completed` for the pipe lifetime.
      *

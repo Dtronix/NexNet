@@ -81,6 +81,8 @@ internal sealed class FakeClient : IAsyncDisposable
                 return Done(Driver.AdvanceTimeAsync(TimeSpan.FromMilliseconds(args["ms"]!.GetValue<long>())));
             case "invoke":
                 return InvokeAsync(Scope, Invoker, args);
+            case "tryInvoke":
+                return TryInvokeAsync(Scope, Invoker, args);
             case "script.set":
                 _scripts[args["slot"]!.GetValue<string>()] = new SlotScript
                 {
@@ -170,6 +172,29 @@ internal sealed class FakeClient : IAsyncDisposable
         if (args["detach"]?.GetValue<bool>() == true)
             return Task.FromResult(new JsonObject { ["future"] = scope.AddFuture(call) });
         return Result(call, r => new JsonObject { ["result"] = r });
+    }
+
+    /// <summary>
+    /// The <c>tryInvoke</c> op (§6.5.1) on <paramref name="invoker"/> (shared with pool rentals): the try result object.
+    /// A token canceled before the call is still handed to the Try surface. The fake host does not detach it.
+    /// </summary>
+    internal static async Task<JsonObject> TryInvokeAsync(FakeScope scope, IRemoteInvoker invoker, JsonObject args)
+    {
+        if (args["pipe"] != null)
+            throw new ArgumentException("A tryInvoke takes no pipe.");
+        if (args["detach"]?.GetValue<bool>() == true)
+            throw new NotSupportedException("The fake host does not detach a tryInvoke.");
+
+        var method = Resolve(args["method"]!.AsObject(), out _);
+        var cancel = args["cancel"] switch
+        {
+            JsonObject c when c["afterMs"] is { } after => RemoteCancel.After(after.GetValue<int>()),
+            JsonObject c when c["token"] is { } token => RemoteCancel.FromToken(scope.Token(token.GetValue<string>())),
+            _ => RemoteCancel.None,
+        };
+
+        var result = await invoker.TryInvokeAsync(new RemoteInvocation(method, (JsonArray)args["args"]!.DeepClone(), cancel, null));
+        return result.ToJson();
     }
 
     private static RemoteMethod Resolve(JsonObject method, out MethodInfo clr)

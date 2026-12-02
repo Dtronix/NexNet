@@ -58,6 +58,65 @@ method; that nexus is not generated.
 
 CancellationToken must be last. Args and results up to `MaxMessageSize` (4 MiB default; larger than one 64 KiB frame are streamed automatically); over the limit throws `NexusMessageTooLargeException`, session stays up. Use pipes or channels for larger data.
 
+## Try Surface (non-throwing calls)
+
+Every generated proxy (client `Proxy`, server `Context.Clients.*`) has a `Try` accessor with one method per interface
+method, same parameters. It returns the outcome as a value and never throws for network, remote, send or cancellation
+outcomes. The normal methods are unchanged. Always generated; pipe/channel methods and collections have no Try member.
+
+| Method returns | `Try` member returns | Language |
+|---|---|---|
+| `ValueTask<T>` | `ValueTask<NexusResult<T>>` / `CompletableFuture<NexusResult<T>>` / `Promise<NexusResult<T>>` | C# / Java / JS |
+| `ValueTask` | `ValueTask<NexusResult>` / `CompletableFuture<NexusResult<Void>>` / `Promise<NexusResult<void>>` | |
+| `void` | `ValueTask<NexusSendResult>` / `CompletableFuture<NexusSendResult>` / `Promise<NexusSendResult>` | |
+
+```csharp
+// using NexNet.Invocation;   interface: ValueTask<int> Add(int a, int b, CancellationToken ct); ValueTask Save(Item i); void Notify(string s);
+NexusResult<int> r = await client.Proxy.Try.Add(1, 2, ct);
+if (r.IsSuccess) Use(r.Value);                       // or r.TryGetValue(out var v)
+else if (r.State == NexusResultState.RemoteError) Log(r.RemoteErrorCode, r.RemoteExceptionType, r.RemoteMessage);
+else if (r.State == NexusResultState.Disconnected) Log(r.DisconnectReason);   // r.Error: the exception, when one exists
+NexusResult s = await client.Proxy.Try.Save(item);   // s.ThrowIfFailed()
+NexusSendResult n = await client.Proxy.Try.Notify("hi");   // Sent = written to the session, not "the method ran"
+int x = r.GetValueOrThrow();                         // throws exactly what client.Proxy.Add would have thrown
+// Mocks: NexusResult<int>.Success(3), NexusResult<int>.RemoteError(new ProxyRemoteInvocationException(...)),
+// NexusResult.Disconnected(DisconnectReason.SocketError), NexusSendResult.Sent(), NexusSendResult.NotConnected(), ...
+```
+
+```java
+NexusResult<Integer> r = client.proxy().tryCall().add(1, 2).join();   // also add(1, 2, token)
+if (r.isSuccess()) use(r.value());
+else if (r.state() == NexusResultState.REMOTE_ERROR) log(r.remoteErrorCode(), r.remoteMessage());
+NexusSendResult n = client.proxy().tryCall().notify_("hi").join();     // r.getValueOrThrow(), n.throwIfFailed()
+```
+
+```js
+import { NexusResultState, getValueOrThrow, throwIfFailed } from '@dtronix/nexnet';
+const r = await client.proxy.results.add(1, 2, { signal });   // never rejects
+if (r.ok) use(r.value);
+else if (r.state === NexusResultState.RemoteError) log(r.error.code, r.error.remoteMessage);
+const n = await client.proxy.results.notify('hi');            // getValueOrThrow(r), throwIfFailed(n)
+```
+
+| Code | `NexusResultState` (send: `NexusSendState`) | When | Throwing method throws (C#) |
+|---|---|---|---|
+| 0 | `Success` (send: `Sent`) | Completed; value carried (send: written to the session) | — |
+| 1 | `RemoteError` | Remote method threw; `RemoteErrorCode`/`RemoteExceptionType`/`RemoteMessage` | `ProxyRemoteInvocationException` |
+| 2 | `Unauthorized` | Server's `OnAuthorize` refused | `ProxyUnauthorizedException` |
+| 3 | `Canceled` | Caller's token canceled (before or after send), or peer answered Canceled. Not a send state | `TaskCanceledException` |
+| 4 | `Disconnected` | Session ended while waiting for credit, sending or awaiting the result; `DisconnectReason` set | `TaskCanceledException` (or the send's exception) |
+| 5 | `NotConnected` | Not connected when called; nothing sent | `InvalidOperationException` |
+| 6 | `TooLarge` | Arguments over the peer's `MaxMessageSize`, or a streamed argument refused as too large | `NexusMessageTooLargeException` |
+| 7 | `LocalFailure` | Anything else on this side (send failure, unreadable result, refused `Busy` argument, client not found, `ValueTask<T>` on a multi-client proxy); `Error` = the exception | that exception |
+
+- Codes are identical in C#, Java (`SUCCESS`..`LOCAL_FAILURE`, `code()`) and JS (numbers; `ok === (state === 0)`).
+- C# results are `readonly struct`s (`default` = Success/Sent); the `ValueTask` may be consumed once, like any proxy call.
+- A C# `void` proxy method reports nothing to the caller; `Try.<Method>` is the way to see its send outcome.
+- Java/JS result types have no public constructors / are plain objects; Java Try futures complete normally with
+  `CANCELED` on `cancel(...)`; JS keeps `signal.reason` as `error.cause`.
+- NEXNET050 (Error): a nexus interface method or collection named `Try` or `TryMethods` collides with the proxy's `Try`
+  accessor and `TryMethods` struct; the nexus is not generated. Java `tryCall` / JS `results` member names: NEXNET041.
+
 ## Serialization
 
 NexNet ships its own MessagePack serializer (namespace `NexNet.Serialization`); there is no external serializer package.
@@ -839,6 +898,8 @@ await client.disconnect();                             // client.disconnected: p
 - Errors: `NexusTransportError` (`reason`), `NexusRemoteInvocationError` (`code`, `remoteType`,
   `remoteMessage`), `NexusUnauthorizedError`, `NexusBusyError`, `NexusMessageTooLargeError` (all `NexusError`).
   Canceled, or pending when the session ends: `AbortError` (`cause` = `NexusTransportError`).
+- Try surface: `proxy.results.<method>(...)` → `Promise<NexusResult<T>>`/`Promise<NexusSendResult>`, never rejects
+  (see Try Surface above).
 - Pipes: `const p = client.createPipe(); await proxy.upload(p, name); await p.ready;` `p.readable`
   (`ReadableStream<Uint8Array>`; credit granted as read), `p.writable` (closing it half-closes), `p.completed`,
   `await p[Symbol.asyncDispose]()` frees the slot. `forwardTo`, `NexusDuplexPipe.bridge`.
@@ -879,6 +940,8 @@ client.disconnect().join(); client.close();                // close() waits for 
 - Futures complete on `callbackExecutor`, never on the `nexnet-<id>-reader`/`-writer` threads; `connect()` does no
   IO on the caller thread. Exceptions: `NexusTransportException` (`TransportError`), `NexusRemoteInvocationException`,
   `NexusUnauthorizedException`, `NexusBusyException`, `NexusMessageTooLargeException`; cancel: `CancellationException`.
+- Try surface: `proxy().tryCall().<method>(...)` → `CompletableFuture<NexusResult<T>>`/`<NexusSendResult>`, never
+  completes exceptionally (see Try Surface above).
 - Pipes: `NexusDuplexPipe p = client.createPipe();` `read()` (`ByteBuffer`, null at end), `write(ByteBuffer)`,
   `completeOutput()`, blocking `inputStream()`/`outputStream()` (close completes output; never on Android main),
   `close()`. Channels: `client.createChannel(Formatters.ChatMessage)` (`<package>.formatters.Formatters`),
@@ -981,4 +1044,4 @@ using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 await client.Proxy.Operation(42, cts.Token);
 ```
 
-Canceled before or after send: the call throws `TaskCanceledException` (`ValueTask` and `ValueTask<T>`); before send, nothing is sent.
+Canceled before or after send: the call throws `TaskCanceledException` (`ValueTask` and `ValueTask<T>`); before send, nothing is sent. Through `Proxy.Try` the call returns state `Canceled` instead; pending when the session ends: `Disconnected`.

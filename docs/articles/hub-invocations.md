@@ -12,6 +12,8 @@ Nexus interface methods support three return types:
 | `ValueTask` | The caller awaits completion but receives no return value. |
 | `ValueTask<T>` | The caller awaits and receives a return value from the remote method. |
 
+Each method also has a non-throwing form on the proxy's `Try` surface, which returns the outcome as a value (see [Results Without Exceptions](#results-without-exceptions-try)).
+
 The `ValueTask` a call returns follows the usual `ValueTask` rules: consume it once, by awaiting it, blocking on it, or converting it with `AsTask()`. It is backed by pooled state that is reused once the result has been read, so consuming it a second time throws `InvalidOperationException`. Call `AsTask()` first if the result is needed more than once.
 
 ```csharp
@@ -82,6 +84,8 @@ The cancellation reaches the remote method only through its own `CancellationTok
 
 When a method is invoked without waiting for its result (a broadcast, or a `ValueTask` method invoked on several clients), the caller can't cancel it. Its token is canceled when the session ends.
 
+Through the proxy's [`Try` surface](#results-without-exceptions-try), a canceled call does not throw: it returns a result in state `Canceled`. Cancellation is sent to the remote method the same way. A call that was pending when the session ended is `Disconnected`, not `Canceled`.
+
 ## Errors
 
 When a `ValueTask` or `ValueTask<T>` method throws on the side that runs it, the caller's call fails with `ProxyRemoteInvocationException`. The executing side logs the exception; by default nothing about it is sent, and the exception's message is `Exception occurred while executing method on proxy.`
@@ -115,6 +119,100 @@ The type is truncated to 256 characters and the message to 2048. A detail that i
 
 > [!WARNING]
 > `TypeAndMessage` can reveal internal details (file paths, connection strings, user data) to the peer. With untrusted peers, leave it at `None` and return application error codes from `OnInvocationException`.
+
+To handle failures without exceptions, call the method through the proxy's `Try` surface (next section).
+
+## Results Without Exceptions (Try)
+
+Every generated proxy has a `Try` accessor next to its methods. `Proxy.Try.<Method>` takes the same parameters as the method and returns the outcome of the call as a value instead of throwing. It never throws for a network, remote, send or cancellation outcome. The regular methods keep their behavior.
+
+```csharp
+public interface IServerNexus
+{
+    ValueTask<int> Add(int a, int b, CancellationToken ct);
+    ValueTask Save(Item item);
+    void Notify(string message);
+}
+```
+
+```csharp
+using NexNet.Invocation;
+
+NexusResult<int> result = await client.Proxy.Try.Add(1, 2, ct);
+switch (result.State)
+{
+    case NexusResultState.Success:
+        Console.WriteLine(result.Value);
+        break;
+    case NexusResultState.RemoteError:
+        Console.WriteLine($"{result.RemoteErrorCode}: {result.RemoteMessage}");
+        break;
+    case NexusResultState.Disconnected:
+        Console.WriteLine($"Disconnected: {result.DisconnectReason}");
+        break;
+    default:
+        Console.WriteLine($"{result.State}: {result.Error?.Message}");
+        break;
+}
+
+NexusResult saved = await client.Proxy.Try.Save(item);
+NexusSendResult sent = await client.Proxy.Try.Notify("hello");
+```
+
+| Method returns | `Try` member returns |
+|----------------|----------------------|
+| `ValueTask<T>` | `ValueTask<NexusResult<T>>` |
+| `ValueTask` | `ValueTask<NexusResult>` |
+| `void` | `ValueTask<NexusSendResult>` |
+
+Methods with an `INexusDuplexPipe` or `INexusDuplexChannel<T>` parameter, and collection properties, have no `Try` member. The surface is always generated; there is nothing to enable. Server-side proxies (`Context.Clients.Caller`, `Context.Clients.Client(id)`, ...) have it too.
+
+### States
+
+| Code | `NexusResultState` | When | The regular method throws |
+|------|--------------------|------|---------------------------|
+| 0 | `Success` | The call completed. `NexusResult<T>` carries the value | — |
+| 1 | `RemoteError` | The remote method threw. `RemoteErrorCode`, `RemoteExceptionType` and `RemoteMessage` hold what was sent (see [Errors](#errors)) | `ProxyRemoteInvocationException` |
+| 2 | `Unauthorized` | The server refused the call (see [Authorization](authorization.md)) | `ProxyUnauthorizedException` |
+| 3 | `Canceled` | The caller's token was canceled, before or after the call was sent, or the remote side reported the call as canceled | `TaskCanceledException` |
+| 4 | `Disconnected` | The session ended while the call waited for invocation credit, was being sent, or waited for its result. `DisconnectReason` says why | `TaskCanceledException`, or the exception the send failed with |
+| 5 | `NotConnected` | The proxy's session was not connected when the call was made. Nothing was sent | `InvalidOperationException` |
+| 6 | `TooLarge` | The arguments exceed the largest message the peer accepts (see [Limits and Flow Control](limits-and-flow-control.md)) | `NexusMessageTooLargeException` |
+| 7 | `LocalFailure` | Any other failure on this side: a send failure, a result that could not be read, an argument the peer had no room for (`NexusBusyException`), a client that was not found, or a `ValueTask<T>` method called on a proxy for several clients | The exception in `Error` |
+
+A `NexusSendResult` (fire-and-forget methods) has the states of `NexusSendState`: `Sent` (0), `Disconnected` (4), `NotConnected` (5), `TooLarge` (6) and `LocalFailure` (7). `Sent` means the invocation was written to the session, not that the remote method ran. A regular `void` method reports none of these to the caller; its `Try` member is the way to see them.
+
+The numeric codes are the same in the [Java](java-client.md#non-throwing-calls-trycall) and [JavaScript](javascript-client.md#non-throwing-calls-results) clients.
+
+### Reading a result
+
+- `IsSuccess` (`IsSent` on `NexusSendResult`) is true for state 0. `Value` holds the value of a successful `NexusResult<T>`; `TryGetValue(out value)` returns it with a bool.
+- `Error` is the exception that describes the failure, when one exists: the `ProxyRemoteInvocationException` of a `RemoteError`, the `NexusMessageTooLargeException` of a `TooLarge`, the exception of a `LocalFailure`, and the send exception of a `Disconnected` whose send failed. It is null for `Unauthorized`, `Canceled` and `NotConnected`.
+- `DisconnectReason` is set for `Disconnected` and `DisconnectReason.None` otherwise.
+- `GetValueOrThrow()` (`NexusResult<T>`) and `ThrowIfFailed()` (`NexusResult`, `NexusSendResult`) throw exactly what the regular method throws for the same outcome. They make it easy to handle some states and rethrow the rest.
+- `default` of each struct is a success (`Sent` for `NexusSendResult`).
+- The returned `ValueTask` follows the same rules as the regular one: consume it once.
+
+### Mocking
+
+The result types have public static factory methods, one per state, for tests and mocks of code that consumes them:
+
+```csharp
+using NexNet.Invocation;
+using NexNet.Messages; // DisconnectReason
+
+NexusResult<int> ok = NexusResult<int>.Success(3);
+NexusResult<int> denied = NexusResult<int>.Unauthorized();
+NexusResult lost = NexusResult.Disconnected(DisconnectReason.Timeout);
+NexusSendResult sent = NexusSendResult.Sent();
+NexusSendResult offline = NexusSendResult.NotConnected();
+```
+
+`RemoteError`, `TooLarge` and `LocalFailure` take the exception the result carries.
+
+### Name collisions
+
+The generated proxy declares `Try` and a nested `TryMethods` struct. A nexus interface method or collection named `Try` or `TryMethods` is error NEXNET050, and the nexus is not generated. Rename the member.
 
 ## Execution Context
 

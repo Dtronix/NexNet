@@ -3,6 +3,10 @@
 package com.acme.chat.scaffolding;
 
 import com.dtronix.nexnet.CancellationToken;
+import com.dtronix.nexnet.DisconnectReason;
+import com.dtronix.nexnet.NexusCallError;
+import com.dtronix.nexnet.NexusResult;
+import com.dtronix.nexnet.NexusSendResult;
 import com.dtronix.nexnet.client.ClientConfig;
 import com.dtronix.nexnet.client.NexusClient;
 import com.dtronix.nexnet.collections.NexusCollectionMode;
@@ -162,6 +166,157 @@ public abstract class ScaffoldingExport<TProxy> {
         }
     }
 
+    /**
+     * The outcome of a call through the Try surface ({@link #tryInvokeByName}): the {@link NexusResult} of a method with
+     * a result or the {@link NexusSendResult} of a fire-and-forget method, and the typed-JSON value of a
+     * {@code SUCCESS}.
+     */
+    public static final class TryOutcome {
+        private final @Nullable NexusResult<?> result;
+        private final @Nullable NexusSendResult sendResult;
+        private final @Nullable Object value;
+
+        private TryOutcome(@Nullable NexusResult<?> result, @Nullable NexusSendResult sendResult,
+                           @Nullable Object value) {
+            this.result = result;
+            this.sendResult = sendResult;
+            this.value = value;
+        }
+
+        /**
+         * The outcome of a method with a value.
+         *
+         * @param result the result
+         * @param toJson converts a {@code SUCCESS} value to typed JSON
+         * @param <T> the value type
+         * @return the outcome
+         */
+        public static <T> TryOutcome of(NexusResult<T> result, Function<@Nullable T, @Nullable Object> toJson) {
+            return new TryOutcome(result, null, result.isSuccess() ? toJson.apply(result.value()) : null);
+        }
+
+        /**
+         * The outcome of a method without a value.
+         *
+         * @param result the result
+         * @return the outcome
+         */
+        public static TryOutcome ofTask(NexusResult<Void> result) {
+            return new TryOutcome(result, null, null);
+        }
+
+        /**
+         * The outcome of a fire-and-forget method.
+         *
+         * @param result the send result
+         * @return the outcome
+         */
+        public static TryOutcome ofSend(NexusSendResult result) {
+            return new TryOutcome(null, result, null);
+        }
+
+        /**
+         * The result of a method with a result.
+         *
+         * @return the result, or null for a fire-and-forget method
+         */
+        public @Nullable NexusResult<?> result() {
+            return result;
+        }
+
+        /**
+         * The send result of a fire-and-forget method.
+         *
+         * @return the result, or null for a method with a result
+         */
+        public @Nullable NexusSendResult sendResult() {
+            return sendResult;
+        }
+
+        /**
+         * The typed-JSON value of a {@code SUCCESS} of a method with a value.
+         *
+         * @return the value; null otherwise
+         */
+        public @Nullable Object value() {
+            return value;
+        }
+
+        /**
+         * The state code shared by every language ({@code NexusResultState} or {@code NexusSendState}).
+         *
+         * @return the code
+         */
+        public int stateCode() {
+            NexusResult<?> r = result;
+            if (r != null) {
+                return r.state().code();
+            }
+            return send().state().code();
+        }
+
+        /**
+         * Whether the call succeeded ({@code SUCCESS} or {@code SENT}).
+         *
+         * @return true on success
+         */
+        public boolean isSuccess() {
+            return stateCode() == 0;
+        }
+
+        /**
+         * The error of a failed call.
+         *
+         * @return the error, or null on success
+         */
+        public @Nullable NexusCallError error() {
+            NexusResult<?> r = result;
+            return r != null ? r.error() : send().error();
+        }
+
+        /**
+         * Why the session ended, for a {@code DISCONNECTED} outcome.
+         *
+         * @return the reason; {@code NONE} for another state
+         */
+        public DisconnectReason disconnectReason() {
+            NexusResult<?> r = result;
+            return r != null ? r.disconnectReason() : send().disconnectReason();
+        }
+
+        /**
+         * What {@code getValueOrThrow()} (or {@code throwIfFailed()} of a send result) throws for this outcome.
+         *
+         * @return the exception, or null on success
+         */
+        public @Nullable RuntimeException thrown() {
+            try {
+                NexusResult<?> r = result;
+                if (r != null) {
+                    r.getValueOrThrow();
+                } else {
+                    send().throwIfFailed();
+                }
+                return null;
+            } catch (RuntimeException e) {
+                return e;
+            }
+        }
+
+        private NexusSendResult send() {
+            NexusSendResult s = sendResult;
+            if (s == null) {
+                throw new IllegalStateException("The outcome holds no result.");
+            }
+            return s;
+        }
+
+        @Override
+        public String toString() {
+            return String.valueOf(result != null ? result : sendResult);
+        }
+    }
+
     /** One synchronized collection. */
     public static final class Collection {
         private final String name;
@@ -310,6 +465,23 @@ public abstract class ScaffoldingExport<TProxy> {
                                                                      CancellationToken cancellationToken);
 
     /**
+     * Invokes a server method by name through the proxy's Try surface ({@code proxy.tryCall()}, runtime contract
+     * section 3.7).
+     *
+     * @param proxy the client's proxy
+     * @param method the C# method name
+     * @param arguments the serialized arguments in wire order, typed JSON
+     * @param cancellationToken the call's token (ignored by methods without one)
+     * @return a future of the outcome, which never completes exceptionally for a call outcome; a fire-and-forget
+     *     method's completes once its send result is known
+     * @throws IllegalArgumentException for an unknown method, a wrong argument count, an argument that does not fit
+     *     its type, or a pipe or channel method (which have no Try surface)
+     */
+    public abstract CompletableFuture<TryOutcome> tryInvokeByName(TProxy proxy, String method,
+                                                                  List<@Nullable Object> arguments,
+                                                                  CancellationToken cancellationToken);
+
+    /**
      * A synchronized collection by name.
      *
      * @param proxy the client's proxy
@@ -390,6 +562,21 @@ public abstract class ScaffoldingExport<TProxy> {
     }
 
     /**
+     * {@link #tryInvokeByName} with a proxy of unknown static type.
+     *
+     * @param proxy the client's proxy, a {@link #proxyType()}
+     * @param method the C# method name
+     * @param arguments the typed-JSON arguments
+     * @param cancellationToken the token
+     * @return the future of the outcome
+     */
+    public final CompletableFuture<TryOutcome> tryInvokeUnchecked(Object proxy, String method,
+                                                                  List<@Nullable Object> arguments,
+                                                                  CancellationToken cancellationToken) {
+        return tryInvokeByName(proxyType().cast(proxy), method, arguments, cancellationToken);
+    }
+
+    /**
      * {@link #list} with a proxy of unknown static type.
      *
      * @param proxy the client's proxy, a {@link #proxyType()}
@@ -463,6 +650,16 @@ public abstract class ScaffoldingExport<TProxy> {
      */
     protected static @Nullable Object nothing(@Nullable Object ignored) {
         return null;
+    }
+
+    /**
+     * A pipe or channel method called through the Try surface, which it does not have.
+     *
+     * @param method the method name
+     * @return the exception to throw
+     */
+    protected static IllegalArgumentException noTry(String method) {
+        return new IllegalArgumentException(method + " has a pipe or channel parameter and no Try surface.");
     }
 
     /**

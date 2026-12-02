@@ -355,7 +355,8 @@ internal partial class NexusSession<TNexus, TProxy> : IPipeChunkSender
     /// <summary>
     /// A message body staged for streaming (docs/internals/flow-control.md, section 4.3).
     /// </summary>
-    private readonly record struct LargeMessage(byte[]? Buffer, int Length, ushort InvocationId, LargeMessageKind Kind, MessageType InnerType);
+    // Invocation: the invocation whose argument this is; told when the receiver refuses it.
+    private readonly record struct LargeMessage(byte[]? Buffer, int Length, ushort InvocationId, LargeMessageKind Kind, MessageType InnerType, InvocationMessage? Invocation = null);
 
     /// <summary>
     /// Copies a body larger than one frame out of the shared buffer so it can be streamed. Only arguments and results
@@ -376,7 +377,7 @@ internal partial class NexusSession<TNexus, TProxy> : IPipeChunkSender
 
         var buffer = ArrayPool<byte>.Shared.Rent((int)bodyLength);
         _bufferWriter.GetBuffer().Slice(3).CopyTo(buffer);
-        return new LargeMessage(buffer, (int)bodyLength, key.Id, key.Kind, TMessage.Type);
+        return new LargeMessage(buffer, (int)bodyLength, key.Id, key.Kind, TMessage.Type, body as InvocationMessage);
     }
 
     /// <summary>
@@ -414,6 +415,10 @@ internal partial class NexusSession<TNexus, TProxy> : IPipeChunkSender
 
                 if (stream.Aborted)
                 {
+                    // Refused by the receiver: a fire-and-forget call reads this from its invocation.
+                    if (message.Invocation != null)
+                        message.Invocation.ArgumentRefusal = stream.AbortReason;
+
                     await SendAbort(message.InvocationId, message.Kind, LargeMessageAbortReason.Ack).ConfigureAwait(false);
                     return;
                 }
@@ -454,11 +459,25 @@ internal partial class NexusSession<TNexus, TProxy> : IPipeChunkSender
     private sealed class OutgoingLargeMessage(ushort invocationId, LargeMessageKind kind, int length, long startTicks)
     {
         private int _aborted;
+        private LargeMessageAbortReason _abortReason;
         private long _sent;
         private long _lastProgress = startTicks;
 
         public bool Aborted => Volatile.Read(ref _aborted) == 1;
-        public void Abort() => Volatile.Write(ref _aborted, 1);
+
+        /// <summary>
+        /// The receiver's reason; read once <see cref="Aborted"/> is true.
+        /// </summary>
+        public LargeMessageAbortReason AbortReason => _abortReason;
+
+        /// <summary>
+        /// Stops the stream because the receiver refused it with <paramref name="reason"/>.
+        /// </summary>
+        public void Abort(LargeMessageAbortReason reason)
+        {
+            _abortReason = reason;
+            Volatile.Write(ref _aborted, 1);
+        }
 
         /// <summary>
         /// Records that <paramref name="sent"/> bytes have been sent; read by snapshots.

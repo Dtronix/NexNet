@@ -7,8 +7,10 @@ import com.dtronix.nexnet.NexusBusyException;
 import com.dtronix.nexnet.NexusException;
 import com.dtronix.nexnet.NexusMessageTooLargeException;
 import com.dtronix.nexnet.NexusRemoteInvocationException;
+import com.dtronix.nexnet.NexusResult;
+import com.dtronix.nexnet.NexusResultHooks;
+import com.dtronix.nexnet.NexusSendResult;
 import com.dtronix.nexnet.NexusTimeSpan;
-import com.dtronix.nexnet.NexusUnauthorizedException;
 import com.dtronix.nexnet.Registration;
 import com.dtronix.nexnet.collections.NexusCollectionMode;
 import com.dtronix.nexnet.collections.NexusList;
@@ -109,6 +111,8 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         final int kind;
         final int length;
         volatile boolean aborted;
+        /** The reason of the receiver's {@code MessageAbort}, once {@link #aborted} by it. */
+        volatile int abortReason = -1;
         volatile long sent;
         volatile long lastProgress;
 
@@ -156,7 +160,7 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
     private final CancellationTokenSource sessionCancellation = new CancellationTokenSource();
 
     private final Object lock = new Object();
-    private final Map<Integer, OutboundCall<?>> outstanding = new HashMap<>();
+    private final Map<Integer, OutboundCall<?, ?>> outstanding = new HashMap<>();
     private final Set<Integer> reservedIds = new HashSet<>();
     private final Map<Integer, OutgoingStream> outgoingStreams = new HashMap<>();
     private final Map<Integer, InboundInvocation> tracked = new HashMap<>();
@@ -417,7 +421,7 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
             // As in C# and JS: a call canceled after send is complete, so it is not awaited even though its id stays
             // reserved for the late result (reservedIdCount).
             awaiting = 0;
-            for (OutboundCall<?> call : outstanding.values()) {
+            for (OutboundCall<?, ?> call : outstanding.values()) {
                 if (!call.isDone()) {
                     awaiting++;
                 }
@@ -536,13 +540,13 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         if (result == null) {
             throw new NullPointerException("result");
         }
-        return call(methodId, arguments, result, cancellationToken);
+        return call(new OutboundCall.Throwing<>(this, methodId, result), arguments, cancellationToken);
     }
 
     @Override
     public CompletableFuture<Void> invokeTask(int methodId, ArgumentWriter arguments,
                                               @Nullable CancellationToken cancellationToken) {
-        return call(methodId, arguments, null, cancellationToken);
+        return call(new OutboundCall.Throwing<Void>(this, methodId, null), arguments, cancellationToken);
     }
 
     @Override
@@ -558,6 +562,42 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
                     unwrap(error));
             }
         });
+    }
+
+    @Override
+    public <R> CompletableFuture<NexusResult<R>> tryInvoke(int methodId, ArgumentWriter arguments,
+                                                           Formatter<R> result,
+                                                           @Nullable CancellationToken cancellationToken) {
+        if (result == null) {
+            throw new NullPointerException("result");
+        }
+        return call(new OutboundCall.Try<>(this, methodId, result), arguments, cancellationToken);
+    }
+
+    @Override
+    public CompletableFuture<NexusResult<Void>> tryInvokeTask(int methodId, ArgumentWriter arguments,
+                                                              @Nullable CancellationToken cancellationToken) {
+        return call(new OutboundCall.Try<Void>(this, methodId, null), arguments, cancellationToken);
+    }
+
+    @Override
+    public CompletableFuture<NexusSendResult> tryInvokeVoid(int methodId, ArgumentWriter arguments) {
+        OutboundSend.Try send = new OutboundSend.Try();
+        byte[] serialized;
+        try {
+            serialized = codec.writeArguments(arguments);
+        } catch (RuntimeException e) {
+            later(() -> send.localFailure(e));
+            return send;
+        }
+        int max = session.sendMaxMessageSize();
+        if (serialized.length > max) {
+            int size = serialized.length;
+            later(() -> send.tooLarge(size, max));
+            return send;
+        }
+        startIgnoreReturn(methodId, FLAG_IGNORE_RETURN, serialized, send);
+        return send;
     }
 
     @Override
@@ -599,54 +639,60 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         if ((flags & FLAG_IGNORE_RETURN) == 0 || flags < 0 || flags > 0xFF) {
             throw new IllegalArgumentException("flags must include IgnoreReturn: " + flags);
         }
-        CompletableFuture<Void> sent = new CompletableFuture<>();
-        gate.acquire(new CreditGate.Waiter(
-            () -> sendLane.execute(() -> sendIgnoreReturn(methodId, flags, arguments, sent)),
-            () -> completeLater(sent, null, sessionClosed())));
+        OutboundSend.Throwing sent = new OutboundSend.Throwing();
+        startIgnoreReturn(methodId, flags, arguments, sent);
         return sent;
     }
 
-    private <R> CompletableFuture<R> call(int methodId, ArgumentWriter arguments, @Nullable Formatter<R> formatter,
-                                          @Nullable CancellationToken cancellationToken) {
-        OutboundCall<R> call = new OutboundCall<>(this, methodId, formatter);
+    /** Waits for invocation credit, then sends an {@code IgnoreReturn} invocation from the send lane. */
+    private void startIgnoreReturn(int methodId, int flags, byte[] arguments, OutboundSend<?> sent) {
+        gate.acquire(new CreditGate.Waiter(
+            () -> sendLane.execute(() -> sendIgnoreReturn(methodId, flags, arguments, sent)),
+            () -> {
+                DisconnectReason why = closedReason();
+                later(() -> sent.disconnected(why));
+            }));
+    }
+
+    private <R, F> OutboundCall<R, F> call(OutboundCall<R, F> call, ArgumentWriter arguments,
+                                           @Nullable CancellationToken cancellationToken) {
         InvocationCounters.PENDING_CALLS.incrementAndGet();
         call.whenComplete((r, e) -> InvocationCounters.PENDING_CALLS.decrementAndGet());
         CancellationToken token = cancellationToken == null ? CancellationToken.NONE : cancellationToken;
         if (token.isCancellationRequested()) {
             // Canceled before it is sent: nothing is sent and no id is taken (D17).
-            NexusExecutors.execute(callbackExecutor,
-                () -> call.completeCanceled("The invocation was canceled before it was sent."));
+            later(() -> call.canceled(NexusResultHooks.CANCELED_BEFORE_SEND));
             return call;
         }
         byte[] serialized;
         try {
             serialized = codec.writeArguments(arguments);
         } catch (RuntimeException e) {
-            completeLater(call, null, e);
+            later(() -> call.localFailure(e));
             return call;
         }
         int max = session.sendMaxMessageSize();
         if (serialized.length > max) {
-            completeLater(call, null, new NexusMessageTooLargeException(serialized.length, max));
+            int size = serialized.length;
+            later(() -> call.tooLarge(size, max));
             return call;
         }
         call.arguments = serialized;
         if (token.canBeCanceled()) {
             // The token's callback runs on the thread that cancels it; the call completes on the callback executor.
-            Registration registration = token.register(
-                () -> NexusExecutors.execute(callbackExecutor, () -> call.cancel(true)));
+            Registration registration = token.register(() -> later(() -> call.cancel(true)));
             call.whenComplete((r, e) -> registration.close());
         }
         CreditGate.Waiter waiter = new CreditGate.Waiter(
             () -> sendLane.execute(() -> sendCall(call)),
-            () -> NexusExecutors.execute(callbackExecutor, () -> call.completeCanceled(sessionClosed())));
+            () -> later(() -> call.disconnected(closedReason())));
         call.waiter = waiter;
         gate.acquire(waiter);
         return call;
     }
 
     /** The cancellation of a call, after its future completed canceled. */
-    void onCallCanceled(OutboundCall<?> call) {
+    void onCallCanceled(OutboundCall<?, ?> call) {
         int state;
         int id;
         boolean sendCancellation = false;
@@ -666,16 +712,33 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
             }
         } else if (sendCancellation) {
             // Sent: tell the server. The id stays reserved until its result arrives, which is then discarded.
-            session.controlSender().requestInvocationCancellation(id);
+            requestCancellation(call, id);
         }
         // SENDING: the send lane or the stream sees the cancellation when it finishes.
     }
 
+    /**
+     * Sends {@code InvocationCancellation} for a sent call, unless its result already arrived: the result released
+     * the id, which may then belong to a new call. A result read on the reader thread releases the id before the
+     * call is completed on the callback executor, so a cancel can still win the call after that.
+     */
+    private void requestCancellation(OutboundCall<?, ?> call, int id) {
+        boolean holdsId;
+        synchronized (lock) {
+            holdsId = outstanding.get(id) == call;
+        }
+        // Not sent under the lock (the session takes its own). A new call gets this id only after every other id
+        // was allocated (ids are allocated in sequence), so the id cannot change hands in between in practice.
+        if (holdsId) {
+            session.controlSender().requestInvocationCancellation(id);
+        }
+    }
+
     /** Runs on the send lane once the call has credit. */
-    private void sendCall(OutboundCall<?> call) {
+    private void sendCall(OutboundCall<?, ?> call) {
         boolean unused;
         synchronized (call) {
-            unused = call.isDone();
+            unused = call.finished();
             if (!unused) {
                 call.state = OutboundCall.SENDING;
             }
@@ -686,16 +749,29 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
             return;
         }
         int id;
+        IllegalStateException exhausted = null;
         synchronized (lock) {
             if (closed) {
                 id = -1;
             } else {
-                id = allocateIdLocked();
-                outstanding.put(id, call);
+                try {
+                    id = allocateIdLocked();
+                    outstanding.put(id, call);
+                } catch (IllegalStateException e) {
+                    id = -1;
+                    exhausted = e;
+                }
             }
         }
+        if (exhausted != null) {
+            // Every id is held by a call awaiting its result: the call fails, and the credit was not used.
+            IllegalStateException failure = exhausted;
+            gate.release(1);
+            later(() -> call.localFailure(failure));
+            return;
+        }
         if (id < 0) {
-            NexusExecutors.execute(callbackExecutor, () -> call.completeCanceled(sessionClosed()));
+            later(() -> call.disconnected(closedReason()));
             return;
         }
         synchronized (call) {
@@ -705,11 +781,12 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         if (body.length <= Frame.MAX_BODY_LENGTH) {
             CompletableFuture<Void> written = session.send(Frame.of(MessageTypes.INVOCATION, body));
             if (call.markSent()) {
-                session.controlSender().requestInvocationCancellation(id);
+                requestCancellation(call, id);
             }
+            int sentId = id;
             written.whenComplete((v, error) -> {
                 if (error != null) {
-                    onSendFailed(call, id);
+                    onSendFailed(call, sentId);
                 }
             });
             return;
@@ -718,23 +795,25 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         if (body.length > max) {
             forgetCall(call, id);
             gate.release(1);
-            completeLater(call, null, new NexusMessageTooLargeException(body.length, max));
+            int size = body.length;
+            later(() -> call.tooLarge(size, max));
             return;
         }
-        stream(id, KIND_ARGUMENT, INNER_INVOCATION, body, call::isCancelled, end -> {
+        int streamId = id;
+        stream(id, KIND_ARGUMENT, INNER_INVOCATION, body, call::canceledOrClosed, (end, abortReason) -> {
             switch (end) {
                 case SENT:
                     if (call.markSent()) {
-                        session.controlSender().requestInvocationCancellation(id);
+                        requestCancellation(call, streamId);
                     }
                     break;
                 case CANCELED:
                     // Stopped with MessageAbort(Cancelled): the method never runs and no result follows.
-                    forgetCall(call, id);
+                    forgetCall(call, streamId);
                     break;
                 case REFUSED:
                     // Refused by the server; the abort already failed the call.
-                    forgetCall(call, id);
+                    forgetCall(call, streamId);
                     break;
                 default:
                     break;
@@ -742,14 +821,14 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         });
     }
 
-    private void onSendFailed(OutboundCall<?> call, int id) {
+    private void onSendFailed(OutboundCall<?, ?> call, int id) {
         // The session ended before the frame was written; onClosed completes the call if this does not.
         forgetCall(call, id);
-        NexusExecutors.execute(callbackExecutor, () -> call.completeCanceled(sessionClosed()));
+        later(() -> call.disconnected(closedReason()));
     }
 
     /** Releases a call's id, if the call still holds it. */
-    private void forgetCall(OutboundCall<?> call, int id) {
+    private void forgetCall(OutboundCall<?, ?> call, int id) {
         synchronized (lock) {
             if (outstanding.remove(id, call)) {
                 reservedIds.remove(id);
@@ -757,20 +836,33 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         }
     }
 
-    private void sendIgnoreReturn(int methodId, int flags, byte[] arguments, CompletableFuture<Void> sent) {
+    private void sendIgnoreReturn(int methodId, int flags, byte[] arguments, OutboundSend<?> sent) {
         // A fire-and-forget id has no meaning, except that a streamed one keys its stream (specification 4.3).
         boolean streamed = arguments.length > MAX_UNSTREAMED_ARGUMENTS;
         int id = 0;
         if (streamed) {
+            IllegalStateException exhausted = null;
             synchronized (lock) {
                 if (closed) {
                     id = -1;
                 } else {
-                    id = allocateIdLocked();
+                    try {
+                        id = allocateIdLocked();
+                    } catch (IllegalStateException e) {
+                        id = -1;
+                        exhausted = e;
+                    }
                 }
             }
+            if (exhausted != null) {
+                IllegalStateException failure = exhausted;
+                gate.release(1);
+                later(() -> sent.localFailure(failure));
+                return;
+            }
             if (id < 0) {
-                completeLater(sent, null, sessionClosed());
+                DisconnectReason why = closedReason();
+                later(() -> sent.disconnected(why));
                 return;
             }
         }
@@ -781,7 +873,12 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
                 if (streamed) {
                     releaseId(reserved);
                 }
-                completeLater(sent, null, error == null ? null : sessionClosed());
+                if (error == null) {
+                    later(sent::sent);
+                } else {
+                    DisconnectReason why = closedReason();
+                    later(() -> sent.disconnected(why));
+                }
             });
             return;
         }
@@ -789,18 +886,20 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         if (body.length > max) {
             releaseId(id);
             gate.release(1);
-            completeLater(sent, null, new NexusMessageTooLargeException(body.length, max));
+            int size = body.length;
+            later(() -> sent.tooLarge(size, max));
             return;
         }
         int streamId = id;
-        stream(id, KIND_ARGUMENT, INNER_INVOCATION, body, () -> false, end -> {
+        stream(id, KIND_ARGUMENT, INNER_INVOCATION, body, () -> false, (end, abortReason) -> {
             releaseId(streamId);
             if (end == StreamEnd.SENT) {
-                completeLater(sent, null, null);
+                later(sent::sent);
             } else if (end == StreamEnd.REFUSED) {
-                completeLater(sent, null, new NexusBusyException("The server has no room for the argument right now."));
+                later(() -> sent.refused(abortReason, max));
             } else {
-                completeLater(sent, null, sessionClosed());
+                DisconnectReason why = closedReason();
+                later(() -> sent.disconnected(why));
             }
         });
     }
@@ -846,7 +945,11 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
 
     /** Called once when a stream ends. */
     private interface StreamCallback {
-        void ended(StreamEnd end);
+        /**
+         * @param end how it ended
+         * @param abortReason the receiver's {@code MessageAbort} reason when {@code end} is {@code REFUSED}, else -1
+         */
+        void ended(StreamEnd end, int abortReason);
     }
 
     /**
@@ -881,7 +984,7 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
                 }
                 InvocationCounters.LARGE_MESSAGES.decrementAndGet();
                 try {
-                    callback.ended(end);
+                    callback.ended(end, end == StreamEnd.REFUSED ? stream.abortReason : -1);
                 } catch (RuntimeException e) {
                     log(NexusLogLevel.ERROR, "Finishing a large message failed.", e);
                 }
@@ -1253,7 +1356,7 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
             sendResult(invocation, STATE_EXCEPTION, errorDetail(invocation.methodId, tooLarge));
             return;
         }
-        stream(invocation.invocationId, KIND_RESULT, INNER_RESULT, body, () -> false, end -> {
+        stream(invocation.invocationId, KIND_RESULT, INNER_RESULT, body, () -> false, (end, abortReason) -> {
         });
     }
 
@@ -1273,7 +1376,7 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
                 r.skip();
             }
             int valueLength = r.position() - valueOffset;
-            OutboundCall<?> call;
+            OutboundCall<?, ?> call;
             synchronized (lock) {
                 call = outstanding.remove(id);
                 if (call != null) {
@@ -1283,7 +1386,7 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
             if (call == null) {
                 throw protocolError("A result for invocation " + id + ", which is not waiting.");
             }
-            if (call.isDone()) {
+            if (call.finished()) {
                 // Canceled after it was sent: the late result is consumed.
                 return;
             }
@@ -1298,11 +1401,11 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         }
     }
 
-    private <R> void completeCall(OutboundCall<R> call, int state, byte[] body, int offset, int length,
+    private <R> void completeCall(OutboundCall<R, ?> call, int state, byte[] body, int offset, int length,
                                   boolean hasValue, long reserved) {
         R value = null;
-        Throwable error = null;
-        boolean canceled = false;
+        RuntimeException local = null;
+        RemoteDetail detail = RemoteDetail.NONE;
         try {
             switch (state) {
                 case STATE_COMPLETED_RESULT: {
@@ -1311,23 +1414,21 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
                         try {
                             value = codec.readValue(formatter, body, offset, length);
                         } catch (RuntimeException e) {
-                            error = new NexusException("The result could not be read: " + e.getMessage(), e);
+                            local = new NexusException("The result could not be read: " + e.getMessage(), e);
                         }
                     }
                     break;
                 }
                 case STATE_EXCEPTION:
-                    error = hasValue ? remoteError(body, offset, length)
-                        : new NexusRemoteInvocationException(null, null, null);
+                    if (hasValue) {
+                        detail = remoteDetail(body, offset, length);
+                    }
                     break;
                 case STATE_UNAUTHORIZED:
-                    error = new NexusUnauthorizedException();
-                    break;
                 case STATE_CANCELED:
-                    canceled = true;
                     break;
                 default:
-                    error = new NexusException("The server returned the invalid result state " + state + ".");
+                    local = new NexusException("The server returned the invalid result state " + state + ".");
                     break;
             }
         } finally {
@@ -1336,21 +1437,57 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
                 budget.release(reserved);
             }
         }
-        if (canceled) {
-            call.completeCanceled("The server canceled the invocation.");
-        } else if (error != null) {
-            call.completeExceptionally(error);
-        } else {
-            call.complete(value);
+        if (local != null) {
+            call.localFailure(local);
+            return;
         }
+        switch (state) {
+            case STATE_EXCEPTION:
+                call.remoteError(detail.code, detail.type, detail.message);
+                break;
+            case STATE_UNAUTHORIZED:
+                call.unauthorized();
+                break;
+            case STATE_CANCELED:
+                call.canceled(NexusResultHooks.CANCELED_BY_SERVER);
+                break;
+            default:
+                call.succeed(value);
+                break;
+        }
+    }
+
+    /** The detail of an Exception result: each field null when the server did not send it. */
+    static final class RemoteDetail {
+        static final RemoteDetail NONE = new RemoteDetail(null, null, null);
+
+        final @Nullable Integer code;
+        final @Nullable String type;
+        final @Nullable String message;
+
+        RemoteDetail(@Nullable Integer code, @Nullable String type, @Nullable String message) {
+            this.code = code;
+            this.type = type;
+            this.message = message;
+        }
+    }
+
+    /**
+     * The exception of an Exception result's detail, as the throwing surface completes with it.
+     *
+     * @see #remoteDetail
+     */
+    static NexusRemoteInvocationException remoteError(byte[] body, int offset, int length) {
+        RemoteDetail detail = remoteDetail(body, offset, length);
+        return new NexusRemoteInvocationException(detail.code, detail.type, detail.message);
     }
 
     /**
      * Reads the detail of an Exception result. A detail of another shape, a code outside int32 or strings that are
      * too long are ignored: the result is an exception without detail, never a protocol error.
      */
-    static NexusRemoteInvocationException remoteError(byte[] body, int offset, int length) {
-        NexusRemoteInvocationException plain = new NexusRemoteInvocationException(null, null, null);
+    static RemoteDetail remoteDetail(byte[] body, int offset, int length) {
+        RemoteDetail plain = RemoteDetail.NONE;
         try {
             WireIn r = new WireIn(body, offset, length);
             if (r.remaining() == 0 || (r.peek() & 0xF0) != 0x90 || r.arrayHeader() != 3) {
@@ -1387,7 +1524,7 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
                     return plain;
                 }
             }
-            return new NexusRemoteInvocationException(code, type, message);
+            return new RemoteDetail(code, type, message);
         } catch (WireIn.WireException e) {
             return plain;
         }
@@ -1463,10 +1600,11 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         recordLargeMessageAbort(false, reason);
         // From the receiver of a stream this side is sending: stop it (the stream answers with Ack).
         int key = id | (kind << 16);
-        OutboundCall<?> call = null;
+        OutboundCall<?, ?> call = null;
         synchronized (lock) {
             OutgoingStream stream = outgoingStreams.get(key);
             if (stream != null) {
+                stream.abortReason = reason;
                 stream.aborted = true;
             }
             if (kind == KIND_ARGUMENT) {
@@ -1480,10 +1618,14 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         }
         if (call != null) {
             // A refused argument fails its call, which will not run.
-            Throwable failure = reason == ABORT_BUSY
-                ? new NexusBusyException("The server has no room for the argument right now.")
-                : new NexusMessageTooLargeException(0, session.sendMaxMessageSize());
-            completeLater(call, null, failure);
+            OutboundCall<?, ?> refused = call;
+            if (reason == ABORT_BUSY) {
+                NexusBusyException busy = new NexusBusyException(OutboundSend.BUSY_MESSAGE);
+                later(() -> refused.localFailure(busy));
+            } else {
+                long max = session.sendMaxMessageSize();
+                later(() -> refused.tooLarge(0, max));
+            }
         }
     }
 
@@ -1492,7 +1634,7 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
     @Override
     public void onClosed(DisconnectReason reason) {
         closeReason = reason;
-        List<OutboundCall<?>> calls;
+        List<OutboundCall<?, ?>> calls;
         List<InboundInvocation> queued = new ArrayList<>();
         List<InboundInvocation> active;
         synchronized (lock) {
@@ -1512,8 +1654,8 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
         }
         // Every call still waiting completes as canceled (specification section 4.5).
         gate.close();
-        for (OutboundCall<?> call : calls) {
-            NexusExecutors.execute(callbackExecutor, () -> call.completeCanceled(sessionClosed()));
+        for (OutboundCall<?, ?> call : calls) {
+            later(() -> call.disconnected(reason));
         }
         for (InboundInvocation invocation : queued) {
             InvocationCounters.INBOUND_INVOCATIONS.decrementAndGet();
@@ -1538,29 +1680,18 @@ public final class InvocationRuntime implements MessageHandler, ProxyInvoker {
     // ------------------------------------------------------------------ helpers
 
     /**
-     * The failure of a call the session ended (amendment C-2): a {@link CancellationException}, as in C#, whose cause
-     * is a {@link SessionClosedException} carrying the disconnect reason.
+     * Why the session ended, for a call it ended (amendment C-2): the reason {@link #onClosed} received, else the
+     * session's. The throwing surface reports it as the {@link SessionClosedException} cause of a
+     * {@link CancellationException}, the Try surface as {@code DISCONNECTED}.
      */
-    private CancellationException sessionClosed() {
+    private DisconnectReason closedReason() {
         DisconnectReason reason = closeReason;
-        if (reason == null) {
-            reason = session.disconnectReason();
-        }
-        CancellationException canceled = new CancellationException("The session closed.");
-        canceled.initCause(new SessionClosedException(reason));
-        return canceled;
+        return reason != null ? reason : session.disconnectReason();
     }
 
-    private <T> void completeLater(CompletableFuture<T> future, @Nullable T value, @Nullable Throwable error) {
-        NexusExecutors.execute(callbackExecutor, () -> {
-            if (error == null) {
-                future.complete(value);
-            } else if (error instanceof CancellationException && future instanceof OutboundCall) {
-                ((OutboundCall<?>) future).completeCanceled((CancellationException) error);
-            } else {
-                future.completeExceptionally(error);
-            }
-        });
+    /** Runs a completion on the callback executor. */
+    private void later(Runnable completion) {
+        NexusExecutors.execute(callbackExecutor, completion);
     }
 
     static Throwable unwrap(Throwable error) {

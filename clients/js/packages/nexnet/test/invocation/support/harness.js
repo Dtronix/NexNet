@@ -38,6 +38,26 @@ export class TestProxy extends ProxyBase {
   invokeVoid(methodId, args) {
     this._invokeVoid(methodId, args);
   }
+
+  /**
+   * @template [T=void]
+   * @param {number} methodId
+   * @param {import('../../../src/client/ProxyBase.js').ArgumentsWriter | null} args
+   * @param {import('../../../src/client/ProxyBase.js').InvokeOptions<T>} [options]
+   * @returns {Promise<import('../../../src/contract/results.js').NexusResult<T>>}
+   */
+  tryInvoke(methodId, args, options) {
+    return this._tryInvoke(methodId, args, options);
+  }
+
+  /**
+   * @param {number} methodId
+   * @param {import('../../../src/client/ProxyBase.js').ArgumentsWriter | null} args
+   * @returns {Promise<import('../../../src/contract/results.js').NexusSendResult>}
+   */
+  tryInvokeVoid(methodId, args) {
+    return this._tryInvokeVoid(methodId, args);
+  }
 }
 
 /**

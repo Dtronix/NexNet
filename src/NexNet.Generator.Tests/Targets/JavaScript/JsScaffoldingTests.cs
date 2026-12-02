@@ -208,6 +208,28 @@ public class JsScaffoldingTests
     }
 
     [Test]
+    public async Task TryInvokeByNameGoesThroughTheResultsSurface()
+    {
+        // Control protocol op tryInvoke (§6.5.1): every method without a pipe or channel parameter, through proxy.results.
+        var module = Chat.File("ChatScaffolding.js");
+        await Assert.That(module).Contains("  _tryInvoke(proxy, method, args, signal) {\n");
+        await Assert.That(module).Contains("return proxy.results.notify($tc.C$1.fromJson(args[0])).then($se.tried);");
+        await Assert.That(module).Contains("return proxy.results.ping().then($se.tried);");
+        await Assert.That(module).Contains("return proxy.results.add($tc.C$0.fromJson(args[0]), $tc.C$0.fromJson(args[1]), { signal }).then((r) => $se.tried(r, r.ok ? $tc.C$0.toJson(r.value) : null));");
+        await Assert.That(module).Contains("return proxy.results.constructor_().then($se.tried);");
+        await Assert.That(module).Contains("      case 'Upload':\n        throw $se.noTrySurface(method);");
+        await Assert.That(module).Contains("      case 'Stream':\n        throw $se.noTrySurface(method);");
+        await Assert.That(module).Contains("        return super._tryInvoke(proxy, method, args, signal);");
+
+        var runtime = Chat.File("scaffolding-runtime.js");
+        await Assert.That(runtime).Contains("  tryInvokeByName(proxy, method, args, options) {\n");
+        await Assert.That(runtime).Contains("  static tried(result, value = null) {\n");
+        var runtimeDts = Chat.File("scaffolding-runtime.d.ts");
+        await Assert.That(runtimeDts).Contains("tryInvokeByName(proxy: TProxy, method: string, args: readonly unknown[], options?: { signal?: AbortSignal }): Promise<TryOutcome>;");
+        await Assert.That(runtimeDts).Contains("export interface TryOutcome {");
+    }
+
+    [Test]
     public async Task UserFormattersAreImportedFromTheOutputDirectory()
     {
         await Assert.That(Chat.File("test-codecs.js")).Contains("import { MoneyFormatter as $user0 } from '../ext/money-formatter.js';");

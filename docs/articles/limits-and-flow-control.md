@@ -48,7 +48,7 @@ Arguments and results are serialized whole. One up to 64 KiB is sent in a single
 | The receiver's budget can't hold the value right now | The call throws `NexusBusyException`. It may succeed later. |
 | The peer's invocation queue is full | The call waits until the peer frees a credit. A `CancellationToken` on the method ends the wait. |
 
-The session stays connected in every case. Results follow the same rules in the other direction.
+The session stays connected in every case. Results follow the same rules in the other direction. Through the proxy's `Try` surface the first case is a result in state `TooLarge` and the second in state `LocalFailure` with the `NexusBusyException` as its `Error`; a call that was waiting for credit when the session ended is `Disconnected` (see [Hub Invocations: Results Without Exceptions](hub-invocations.md#results-without-exceptions-try)).
 
 The receiving side queues up to `InvocationCredits` invocations and runs `MaxConcurrentConnectionInvocations` of them at a time. An invocation with a pipe or channel argument frees its execution slot once the pipe is registered, so long-running streams do not block other calls.
 

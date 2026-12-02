@@ -199,7 +199,7 @@ not listed under "host-level" requires `req.test`. Unless an op says otherwise, 
 A host reads requests in order and MUST **start** them in arrival order. Before it starts the next request it MUST have
 applied the synchronous effect of each of these ops: `test.begin`, `client.create`, `script.set`, `script.clear`,
 `signal`, `token.create`, `token.cancel`, `callback.reply`, `pipe.create`, `list.op` (the change is handed to the
-client runtime), `list.watch` and `list.unwatch` (the listener is attached or detached), and `invoke` (the invocation is handed to the client runtime: its message queued for sending, in
+client runtime), `list.watch` and `list.unwatch` (the listener is attached or detached), and `invoke` and `tryInvoke` (the invocation is handed to the client runtime: its message queued for sending, in
 order). Other ops MAY run concurrently. So a script set before an invocation applies to the calls it causes, and
 fire-and-forget invocations are sent in request order.
 
@@ -291,8 +291,9 @@ name and its wire id (the host MAY use either the name or the id; they always ag
 | Op | Args | Result |
 |---|---|---|
 | `invoke` | `{h, method, args, pipe?, cancel?, detach?}` | Without `detach`: `{result}` once the call completes; `result` is the typed-JSON value (null for methods without a value). With `detach: true`: `{future}` as soon as the invocation is handed to the client runtime (fire-and-forget methods are always invoked this way). |
-| `future.await` | `{future}` | `{result}` or the call's error; releases the future. Bounded by `timeoutMs`. |
-| `future.poll` | `{future}` | `{done:false}`, or `{done:true, ok:true, result}` / `{done:true, ok:false, error}`; a done future is released. |
+| `tryInvoke` | `{h, method, args, cancel?, detach?}` | The call through the client's Try surface (§6.5.1). Without `detach`: the try result object of §6.5.1 once the call completes. With `detach: true`: `{future}` as soon as the invocation is handed to the client runtime. |
+| `future.await` | `{future}` | `{result}` or the call's error; for a `tryInvoke` future, the try result object (§6.5.1). Releases the future. Bounded by `timeoutMs`. |
+| `future.poll` | `{future}` | `{done:false}`, or `{done:true, ok:true, result}` / `{done:true, ok:false, error}`; for a `tryInvoke` future, `{done:true, ok:true}` plus the members of the try result object. A done future is released. |
 | `token.create` | `{token}` | `{}`: a new cancellation source named `token` (a string chosen by the runner, unique in the scope; the C# runner uses `r1`, `r2`, …). |
 | `token.cancel` | `{token}` | `{}`; cancels it. Canceling an unknown or released token is not an error. |
 | `token.dispose` | `{token}` | `{}`; releases it. |
@@ -308,6 +309,68 @@ name and its wire id (the host MAY use either the name or the id; they always ag
   canceled call `Canceled`, a disconnected session `Disconnected`.
 - A future of a fire-and-forget method completes when the invocation is sent. A future that is never awaited is released
   at `test.end` and is not a leak once complete.
+
+#### 6.5.1 tryInvoke (Try surface)
+
+**Amendment: Try surface ([#425](https://github.com/Dtronix/NexNet/pull/425)).** `tryInvoke` calls a server method through the client runtime's non-throwing surface
+(C# `Proxy.Try.<Method>`, Java `proxy.tryCall().<method>`, JavaScript `proxy.results.<method>`; the hosts go through
+the generated scaffolding's `tryInvokeByName`), so a `[ClientMatrix]` test can check that every language reports the
+same state for the same failure. The state codes are those of the runtime contracts (Java runtime contract section
+3.7, JS runtime contract §3.11).
+
+**Request** `{h, method, args, cancel?, detach?}`. The members are those of `invoke` (§6.5), with these differences:
+
+- `method` names a method without a pipe or channel parameter; a pipe or channel method, or a `pipe` member, fails
+  with `BadRequest` (those methods have no Try surface).
+- The host hands the call to the Try surface even when `cancel` names a token that is already canceled, so the
+  runtime reports `Canceled` itself and nothing is sent.
+- A fire-and-forget method is not detached implicitly: without `detach` the response comes once its send result is
+  known.
+- `h` may be a client handle or a rental handle (§6.11).
+
+**Response: the try result object.**
+
+```json
+{"state":4,"name":"Disconnected","result":null,
+ "error":{"code":null,"remoteType":null,"remoteMessage":null,"size":null,"limit":null,"cause":null},
+ "disconnectReason":"SocketError","thrown":{"kind":"Canceled","message":"…"}}
+```
+
+| Member | Type | Meaning |
+|---|---|---|
+| `state` | int | The state code of the runtime's result: `NexusResultState` (`Success` 0, `RemoteError` 1, `Unauthorized` 2, `Canceled` 3, `Disconnected` 4, `NotConnected` 5, `TooLarge` 6, `LocalFailure` 7) for a method with a result, `NexusSendState` (`Sent` 0, `Disconnected` 4, `NotConnected` 5, `TooLarge` 6, `LocalFailure` 7) for a fire-and-forget method. |
+| `name` | string | The C# name of `state` (above); `Sent` for a send result's 0. |
+| `result` | any | `Success` of a `ValueTask<T>` method: the typed-JSON value, as `invoke` returns it. `null` otherwise. |
+| `error` | object? | `null` when `state` is 0. Otherwise `{code, remoteType, remoteMessage, size, limit, cause}`: `code` (int?), `remoteType` (string?) and `remoteMessage` (string?) for `RemoteError`, each `null` when the server sent none, and `null` for every other state; `size` and `limit` (int?) for `TooLarge`, `null` when the runtime does not report them, and `null` for every other state; `cause` for `LocalFailure`: the error object (§8) of the exception or error the result carries, mapped as the host maps an `invoke` failure, and `null` for every other state. |
+| `disconnectReason` | string? | A `DisconnectReason` name when `state` is `Disconnected` (4); `null` otherwise. |
+| `thrown` | object? | `null` when `state` is 0. Otherwise the error object (§8) of what the runtime's `GetValueOrThrow`/`ThrowIfFailed` (Java `getValueOrThrow()`/`throwIfFailed()`, JS `getValueOrThrow(result)`/`throwIfFailed(result)`) throws for this result, mapped as the host maps an `invoke` failure. A test compares it with what `invoke` reports for the same failure. |
+
+`tryInvoke` and its future never fail with a client error kind (§8): every client outcome is a try result object.
+They fail only with harness kinds (`BadRequest`, `UnknownHandle`, `NotSupported`, `Timeout`) and, at the end of the
+scope, with `Canceled` (§5). A pending `tryInvoke` counts in `pendingInvocations` (§5.1) like an `invoke`.
+
+**Expected results.** The same failure gives the same `state`, `disconnectReason` and `thrown.kind` on every language:
+
+| Failure | `state` | `thrown.kind` |
+|---|---|---|
+| The server method returns | 0 (`Success`) | — |
+| A fire-and-forget invocation is written to the session | 0 (`Sent`) | — |
+| The server method throws | 1 | `RemoteInvocation` |
+| The server refuses the call as unauthorized | 2 | `Unauthorized` |
+| The token is canceled before the call, while it waits, or after send; the server answers `Canceled` | 3 | `Canceled` |
+| The session ends while the call waits for credit, is being sent, or awaits its result | 4, with the reason | `Canceled` |
+| The client is not connected when the call is made | 5 | `Disconnected` |
+| The arguments exceed the server's `MaxMessageSize` | 6 | `TooLarge` |
+| A local failure (argument or result that cannot be serialized, invalid result state, a refused `Busy` argument) | 7 | the kind of the stored error |
+| The server refuses a fire-and-forget method's streamed argument (`MessageAbort`) while the client is still sending it | 6 for `TooLarge`, 7 for `Busy` | the kind of the stored error |
+| Every invocation id is held by an outstanding call | 7 | the kind of the stored error |
+
+A refused fire-and-forget argument is reported only while its stream is in progress; a refusal that arrives after
+the last chunk was written reports 0 (`Sent`). The C# throwing surface (`invoke`) does not report the refusal of a
+fire-and-forget argument: the call has already returned, as before the Try surface.
+
+`error.size`, `error.limit` and the text of `cause` and `thrown.message` differ between runtimes and are not compared
+across languages.
 
 ### 6.6 Scripts (the client nexus)
 
@@ -487,8 +550,8 @@ JavaScript `NexusClientPool.collectionConnector`), as a relay server uses it.
   watches and throttles. The runner answers for a released connector without asking.
 - The connector's rentals are not counted in `pool.state`'s `rented` (the rentals of `pool.rent`).
 
-**Rental handles** accept `client.state`, `client.awaitState`, `client.awaitReady`, `client.awaitDisconnected` and
-`invoke` (with `future.*` and `token.*`), as for a client handle. Every other client op (`client.connect`,
+**Rental handles** accept `client.state`, `client.awaitState`, `client.awaitReady`, `client.awaitDisconnected`,
+`invoke` and `tryInvoke` (with `future.*` and `token.*`), as for a client handle. Every other client op (`client.connect`,
 `client.tryConnect`, `client.disconnect`, `client.dispose`, `time.advance`, `pipe.*`, `channel.*`, `list.*`,
 `script.*`, `signal`) fails with `NotSupported`: the pool owns the connection, and the client nexus of pooled clients
 is not scripted (the server's calls to it complete with their default result, and no `script.call` events are sent). A

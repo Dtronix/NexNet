@@ -310,6 +310,116 @@ public class JsProxyEmitterTests
         await Assert.That(files.Select(f => f.Path)).DoesNotContain("ChatServerNexus.js");
     }
 
+    // ------------------------------------------------------------------ Try surface (runtime contract §3.11)
+
+    [Test]
+    public async Task ResultsGetterIsTheTrySurface()
+    {
+        await Assert.That(Module).Contains("  /** The Try surface, created on first read. */\n  #results;\n");
+        await Assert.That(Module).Contains("  get results() {\n    return (this.#results ??= Object.freeze({\n");
+        // void → _tryInvokeVoid without options; ValueTask → _tryInvoke; ValueTask<T> passes signal and returns.
+        await Assert.That(Module).Contains("      notify: (text) => this._tryInvokeVoid(0, ($w) => {\n        $w.writeArrayHeader(1);\n        $rt.stringFormatter.write($w, text);\n      }),\n");
+        await Assert.That(Module).Contains("      ping: () => this._tryInvoke(1, null),\n");
+        await Assert.That(Module).Contains("      }, { signal: options?.signal, returns: $rt.int32Formatter }),\n");
+        await Assert.That(Module).Contains("      wait: (options) => this._tryInvoke(9, null, { signal: options?.signal, returns: $rt.int64Formatter }),\n");
+        await Assert.That(Module).Contains("      search: (options, $options) => this._tryInvoke(10, ($w) => {\n");
+        // Names escaped as on the proxy; pipe and channel methods have no member.
+        await Assert.That(Module).Contains("      constructor_: () => this._tryInvoke(8, null),\n");
+        await Assert.That(Module).DoesNotContain("upload: (");
+        await Assert.That(Module).DoesNotContain("stream: (");
+
+        await Assert.That(Declarations).Contains("  readonly results: ChatServerProxyResults;\n}\n");
+        await Assert.That(Declarations).Contains("export interface ChatServerProxyResults {\n");
+        await Assert.That(Declarations).Contains("  notify(text: string): Promise<$rt.NexusSendResult>;\n");
+        await Assert.That(Declarations).Contains("  ping(): Promise<$rt.NexusResult<void>>;\n");
+        await Assert.That(Declarations).Contains("  add(a: number, b: number, options?: { signal?: AbortSignal }): Promise<$rt.NexusResult<number>>;\n");
+        await Assert.That(Declarations).Contains("  search(options: string, $options?: { signal?: AbortSignal }): Promise<$rt.NexusResult<number>>;\n");
+        await Assert.That(Declarations).DoesNotContain("upload(pipe: $rt.NexusDuplexPipe, name: string | null): Promise<$rt.NexusResult");
+    }
+
+    [Test]
+    public async Task ProxyWithoutTryMethodsHasAnEmptyResultsSurface()
+    {
+        var run = JsTestRunner.Run(TargetTestRunner.Usings + """
+            using NexNet.Pipes;
+
+            namespace Demo;
+
+            public interface IClientNexus { ValueTask Notify(); }
+            public interface IServerNexus { ValueTask Upload(INexusDuplexPipe pipe); }
+
+            [Nexus<IServerNexus, IClientNexus>(NexusType = NexusType.Server, Targets = NexusTargets.JavaScript)]
+            public partial class EmptyServerNexus { public ValueTask Upload(INexusDuplexPipe pipe) => default; }
+            """);
+        await Assert.That(run.Diagnostics.Select(d => d.ToString())).IsEmpty();
+        var module = run.File("EmptyServerNexus.js");
+        await Assert.That(module).Contains("  get results() {\n    return (this.#results ??= Object.freeze({}));\n  }\n");
+        await Assert.That(run.File("EmptyServerNexus.d.ts")).Contains("export interface EmptyServerProxyResults {\n}\n");
+    }
+
+    [Test]
+    public async Task MethodNamedResults_Is041()
+    {
+        var run = TargetTestRunner.Run(JsTestRunner.GlobalOptions(), TargetTestRunner.Usings + """
+            namespace Demo;
+
+            public interface IClientNexus { ValueTask Notify(); }
+            public interface IServerNexus { ValueTask<int> Results(); }
+
+            [Nexus<IServerNexus, IClientNexus>(NexusType = NexusType.Server, Targets = NexusTargets.JavaScript)]
+            public partial class ChatServerNexus { public ValueTask<int> Results() => default; }
+            """);
+        await Assert.That(run.Messages("NEXNET041")).IsEquivalentTo(new[]
+        {
+            "Name collision (JavaScript): method 'Results' of 'Demo.IServerNexus' maps to 'results', which the proxy's Try surface getter uses",
+        });
+    }
+
+    [Test]
+    public async Task CollectionNamedResults_Is041()
+    {
+        var run = TargetTestRunner.Run(JsTestRunner.GlobalOptions(), TargetTestRunner.Usings + """
+            using NexNet.Collections;
+            using NexNet.Collections.Lists;
+
+            namespace Demo;
+
+            public interface IClientNexus { ValueTask Notify(); }
+            public interface IServerNexus
+            {
+                [NexusCollection(NexusCollectionMode.ServerToClient)]
+                INexusList<int> Results { get; }
+            }
+
+            [Nexus<IServerNexus, IClientNexus>(NexusType = NexusType.Server, Targets = NexusTargets.JavaScript)]
+            public partial class ChatServerNexus { }
+            """);
+        await Assert.That(run.Messages("NEXNET041")).IsEquivalentTo(new[]
+        {
+            "Name collision (JavaScript): collection 'Results' of 'Demo.IServerNexus' maps to 'results', which the proxy's Try surface getter uses",
+        });
+    }
+
+    [Test]
+    public async Task TypeNamedLikeTheResultsInterface_Is041()
+    {
+        var run = TargetTestRunner.Run(JsTestRunner.GlobalOptions(), TargetTestRunner.Usings + """
+            namespace Demo;
+
+            [NexusObject] public class ChatServerProxyResults { [NexusKey(0)] public int Id { get; set; } }
+
+            public interface IClientNexus { ValueTask Notify(ChatServerProxyResults message); }
+            public interface IServerNexus { ValueTask Ping(); }
+
+            [Nexus<IServerNexus, IClientNexus>(NexusType = NexusType.Server, Targets = NexusTargets.JavaScript)]
+            public partial class ChatServerNexus { public ValueTask Ping() => default; }
+            """);
+        await Assert.That(run.Messages("NEXNET041")).IsEquivalentTo(new[]
+        {
+            "Name collision (JavaScript): type 'Demo.ChatServerProxyResults' maps to 'ChatServerProxyResults', which the module of export 'ChatServerNexus' exports",
+        });
+    }
+
     [Test]
     public async Task TypeNamedLikeAnExportedName_Is041()
     {

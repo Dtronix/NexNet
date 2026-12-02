@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.dtronix.nexnet.CancellationToken;
+import com.dtronix.nexnet.NexusResult;
+import com.dtronix.nexnet.NexusSendResult;
 import com.dtronix.nexnet.collections.NexusCollectionMode;
 import com.dtronix.nexnet.collections.NexusList;
 import com.dtronix.nexnet.pipes.NexusDuplexChannel;
@@ -41,8 +43,40 @@ class GeneratedCodeShapeTest {
 
     /** Stand-in for {@code <Server>Proxy}. */
     static final class ServerProxy extends ProxyBase {
+        private final TryProxy tryProxy = new TryProxy();
+
         ServerProxy(ProxyInvoker invoker) {
             super(invoker);
+        }
+
+        TryProxy tryCall() {
+            return tryProxy;
+        }
+
+        /** Stand-in for the generated {@code TryProxy} inner class (runtime contract section 3.7). */
+        final class TryProxy {
+            CompletableFuture<NexusSendResult> fireAndForget(int value) {
+                return tryInvokeVoid(0, w -> {
+                    w.writeArrayHeader(1);
+                    INT.write(w, value);
+                });
+            }
+
+            CompletableFuture<NexusResult<Void>> task() {
+                return tryInvokeTask(1, ArgumentWriter.NONE, null);
+            }
+
+            CompletableFuture<NexusResult<Integer>> add(int a, int b) {
+                return add(a, b, CancellationToken.NONE);
+            }
+
+            CompletableFuture<NexusResult<Integer>> add(int a, int b, CancellationToken cancellationToken) {
+                return tryInvoke(2, w -> {
+                    w.writeArrayHeader(2);
+                    INT.write(w, a);
+                    INT.write(w, b);
+                }, INT, cancellationToken);
+            }
         }
 
         void fireAndForget(int value) {
@@ -134,6 +168,19 @@ class GeneratedCodeShapeTest {
     }
 
     @Test
+    void tryProxyDelegatesToTheTryEntryPoints() {
+        RecordingInvoker invoker = new RecordingInvoker();
+        ServerProxy proxy = new ServerProxy(invoker);
+        assertTrue(proxy.tryCall() == proxy.tryCall(), "the same instance on every call");
+
+        proxy.tryCall().fireAndForget(1);
+        proxy.tryCall().task();
+        proxy.tryCall().add(1, 2);
+
+        assertEquals(List.of("tryVoid:0", "tryTask:1", "tryInvoke:2"), invoker.calls);
+    }
+
+    @Test
     void handshakeDescriptorSortsAndChecksIds() {
         assertTrue(HANDSHAKE.acceptsMethod(2));
         assertFalse(HANDSHAKE.acceptsMethod(3));
@@ -173,6 +220,27 @@ class GeneratedCodeShapeTest {
         @Override
         public void invokeVoid(int methodId, ArgumentWriter arguments) {
             calls.add("void:" + methodId);
+        }
+
+        @Override
+        public <R> CompletableFuture<NexusResult<R>> tryInvoke(int methodId, ArgumentWriter arguments,
+                                                               Formatter<R> result,
+                                                               CancellationToken cancellationToken) {
+            calls.add("tryInvoke:" + methodId);
+            return new CompletableFuture<>();
+        }
+
+        @Override
+        public CompletableFuture<NexusResult<Void>> tryInvokeTask(int methodId, ArgumentWriter arguments,
+                                                                  CancellationToken cancellationToken) {
+            calls.add("tryTask:" + methodId);
+            return new CompletableFuture<>();
+        }
+
+        @Override
+        public CompletableFuture<NexusSendResult> tryInvokeVoid(int methodId, ArgumentWriter arguments) {
+            calls.add("tryVoid:" + methodId);
+            return new CompletableFuture<>();
         }
 
         @Override

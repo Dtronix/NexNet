@@ -52,6 +52,13 @@
  */
 
 /**
+ * The outcome of `tryInvokeByName` (`TryOutcome`).
+ * @typedef {object} TryOutcome
+ * @property {import('@dtronix/nexnet').NexusResult<any> | import('@dtronix/nexnet').NexusSendResult} result
+ * @property {unknown} value The typed JSON of a `Success` value; null otherwise.
+ */
+
+/**
  * The scaffolding of one exported nexus pair (`ScaffoldingExport`).
  * @typedef {object} ScaffoldingExport
  * @property {string} clientNexus
@@ -61,6 +68,9 @@
  * @property {(host: ScriptHost) => any} createNexus
  * @property {(config: Record<string, any>, host: ScriptHost) => any} createClient
  * @property {(proxy: any, method: string, args: readonly unknown[], options?: { pipe?: any, signal?: AbortSignal }) => Promise<unknown>} invokeByName
+ * @property {(proxy: any, method: string, args: readonly unknown[], options?: { signal?: AbortSignal }) => Promise<TryOutcome>} tryInvokeByName
+ *   The call through the proxy's Try surface (`proxy.results`); rejects only for an unknown method, a pipe or channel
+ *   method or bad arguments.
  * @property {(proxy: any, collection: string) => import('@dtronix/nexnet').NexusList<any>} list
  * @property {(name: string) => Method | null} method
  * @property {(name: string) => Collection | null} collection

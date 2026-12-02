@@ -41,6 +41,8 @@ internal static class InvocationInterfaceEmitter
             MethodEmitter.EmitProxyMethodInvocation(sb, method);
         }
 
+        EmitTrySurface(sb, interfaceData);
+
         sb.Append($$"""
 
             /// <summary>
@@ -93,6 +95,51 @@ internal static class InvocationInterfaceEmitter
 
         sb.AppendLine("""
         }
+""");
+    }
+
+    /// <summary>
+    /// Emits the <c>Try</c> accessor and the nested <c>TryMethods</c> struct: one non-throwing method per interface
+    /// method without a pipe or channel parameter. The struct only wraps the proxy, so the accessor does not allocate.
+    /// A member named <c>Try</c> or <c>TryMethods</c> on the interface is NEXNET050.
+    /// </summary>
+    private static void EmitTrySurface(StringBuilder sb, InvocationInterfaceData interfaceData)
+    {
+        sb.AppendLine("""
+
+            /// <summary>
+            /// Non-throwing surface of this proxy: each method returns the outcome of the call as a
+            /// <see cref="global::NexNet.Invocation.NexusResult{T}"/>, <see cref="global::NexNet.Invocation.NexusResult"/> or
+            /// <see cref="global::NexNet.Invocation.NexusSendResult"/> instead of throwing. Methods with a pipe or channel
+            /// parameter have no Try member.
+            /// </summary>
+            public TryMethods Try => new TryMethods(this);
+
+            /// <summary>
+            /// The methods of <see cref="Try"/>: the proxy methods without a pipe or channel parameter, with the same
+            /// parameters, returning the outcome of the call instead of throwing.
+            /// </summary>
+            public readonly struct TryMethods
+            {
+                private readonly global::NexNet.Invocation.IProxyInvoker __invoker;
+
+                internal TryMethods(global::NexNet.Invocation.ProxyInvocationBase proxy)
+                {
+                    __invoker = proxy;
+                }
+""");
+
+        foreach (var method in interfaceData.AllMethods)
+        {
+            if (!MethodEmitter.HasTryMethod(method))
+                continue;
+
+            sb.AppendLine();
+            MethodEmitter.EmitProxyTryMethodInvocation(sb, method);
+        }
+
+        sb.AppendLine("""
+            }
 """);
     }
 }

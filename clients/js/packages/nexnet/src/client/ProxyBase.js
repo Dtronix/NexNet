@@ -3,9 +3,10 @@
  * @module
  */
 
-import { NexusError, NexusTransportError, cancellationError } from '../contract/errors.js';
-import { serialize, invocationCodec } from '../invocation/codec.js';
+import { NexusTransportError, cancellationError } from '../contract/errors.js';
+import { serialize } from '../invocation/codec.js';
 import { getInvocationManager } from '../invocation/InvocationManager.js';
+import { canceledResult, failureError, localFailureResult, notConnectedResult } from '../invocation/results.js';
 import { invokePipe } from '../pipes/invoke.js';
 import { proxyCollection } from '../collections/index.js';
 
@@ -75,15 +76,9 @@ export class ProxyBase {
    * @param {InvokeOptions<T>} [options]
    * @returns {Promise<T>}
    */
-  async _invoke(methodId, args, options) {
-    const signal = options?.signal;
-    if (signal?.aborted) throw cancellationError(signal);
-    const manager = connectedManager(this._session);
-    const value = await manager.invoke(methodId, args ? serialize(args) : null, { signal, expectResult: true });
-    const returns = options?.returns;
-    if (!returns) return /** @type {T} */ (/** @type {unknown} */ (undefined));
-    if (value === null) throw new NexusError(`The result of method ${methodId} carried no value.`);
-    return returns.read(invocationCodec().createReader(value, manager.serializerOptions));
+  _invoke(methodId, args, options) {
+    const call = startCall(this._session, methodId, args, options?.signal, options?.returns, true, 'throw');
+    return call instanceof Promise ? call : Promise.reject(failureError(call));
   }
 
   /**
@@ -97,13 +92,42 @@ export class ProxyBase {
    */
   _invokeVoid(methodId, args) {
     const handle = /** @type {SessionHandle} */ (this._session);
-    try {
-      const manager = connectedManager(handle);
-      manager.invoke(methodId, args ? serialize(args) : null, { expectResult: false })
-        .catch((error) => logFailure(handle, methodId, error));
-    } catch (error) {
-      logFailure(handle, methodId, error);
-    }
+    const call = startCall(handle, methodId, args, undefined, undefined, false, 'throw');
+    if (call instanceof Promise) call.catch((error) => logFailure(handle, methodId, error));
+    else logFailure(handle, methodId, failureError(call));
+  }
+
+  /**
+   * Invokes a method that returns `ValueTask` or `ValueTask<T>` through the Try surface (runtime contract §3.11):
+   * resolves with a {@link import('../invocation/results.js').NexusResult} and never rejects. Observes `signal` as
+   * {@link ProxyBase#_invoke} does; a canceled call resolves with `Canceled`, keeping `signal.reason` as
+   * `error.cause`.
+   *
+   * @template [T=void]
+   * @protected
+   * @param {number} methodId
+   * @param {ArgumentsWriter | null} args Null when the method has no parameters.
+   * @param {InvokeOptions<T>} [options]
+   * @returns {Promise<import('../invocation/results.js').NexusResult<T>>}
+   */
+  _tryInvoke(methodId, args, options) {
+    const call = startCall(this._session, methodId, args, options?.signal, options?.returns, true, 'try');
+    return call instanceof Promise ? call : Promise.resolve(call);
+  }
+
+  /**
+   * Invokes a `void` (fire-and-forget) method through the Try surface (runtime contract §3.11): resolves with a
+   * {@link import('../invocation/results.js').NexusSendResult} once the invocation is handed to the session's write
+   * queue (`Sent`) or fails to be, and never rejects.
+   *
+   * @protected
+   * @param {number} methodId
+   * @param {ArgumentsWriter | null} args
+   * @returns {Promise<import('../invocation/results.js').NexusSendResult>}
+   */
+  _tryInvokeVoid(methodId, args) {
+    const call = startCall(this._session, methodId, args, undefined, undefined, false, 'try');
+    return call instanceof Promise ? call : Promise.resolve(/** @type {import('../invocation/results.js').NexusSendResult} */ (call));
   }
 
   /**
@@ -169,6 +193,35 @@ function connectedManager(handle) {
     throw new NexusTransportError('Session is not connected.', { reason: session?.disconnectReason ?? 0 });
   }
   return manager;
+}
+
+/**
+ * Starts a call: the early checks (aborted signal, not connected, argument serialization) and then the invocation
+ * manager. Returns the manager's promise, or the failure result of an early check (never throws), which each surface
+ * reports through the same mapping as the manager's outcomes.
+ * @param {ProxySession} handle
+ * @param {number} methodId
+ * @param {ArgumentsWriter | null} args
+ * @param {AbortSignal | undefined} signal
+ * @param {import('../contract/codec.js').Formatter<any> | undefined} returns
+ * @param {boolean} expectResult
+ * @param {import('../invocation/InvocationManager.js').InvokeMode} mode
+ * @returns {Promise<any> | import('../invocation/results.js').NexusFailure}
+ */
+function startCall(handle, methodId, args, signal, returns, expectResult, mode) {
+  if (signal?.aborted) return canceledResult(signal);
+  const session = /** @type {SessionHandle} */ (handle).session;
+  const manager = getInvocationManager(session);
+  if (manager === null || !manager.isConnected) return notConnectedResult(session?.disconnectReason ?? 0);
+  let bytes = null;
+  if (args) {
+    try {
+      bytes = serialize(args);
+    } catch (error) {
+      return localFailureResult(error);
+    }
+  }
+  return manager.invoke(methodId, bytes, { signal, expectResult, returns, mode });
 }
 
 /**

@@ -89,6 +89,8 @@ internal static class RemoteCollectionProbe
 
         public ValueTask<JsonNode?> InvokeWithResultAsync(RemoteInvocation invocation) => throw new NotSupportedException();
 
+        public ValueTask<RemoteTryResult> TryInvokeAsync(RemoteInvocation invocation) => throw new NotSupportedException();
+
         public IRemoteList<TItem> GetList<TItem>(RemoteCollection collection, TypedCodec<TItem> codec)
         {
             Collection = collection;

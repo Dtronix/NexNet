@@ -88,6 +88,7 @@ The contract is defined in `src/contract/`. Each contract file re-exports its im
 | `pipes.js` | `src/pipes/` |
 | `collections.js` | `src/collections/` |
 | `pool.js` | `src/pool/` |
+| `results.js` (Try surface, §3.11) | `src/invocation/results.js` |
 
 The entry points and `test/contract.test.js` (which pins the exported names) must keep passing. A change that needs a
 different signature is a contract change (see the status note above).
@@ -373,6 +374,13 @@ endpoint, the Node (and Java) WebSocket and HttpSocket transports report the soc
 | `_invokePipe(methodId, pipe, args, {signal})` → `Promise<void>` | `INexusDuplexPipe` parameter |
 | `_invokeChannel(methodId, channel, args, {signal})` → `Promise<void>` | `INexusDuplexChannel<T>`/`INexusDuplexUnmanagedChannel<T>` parameter |
 | `_collection(methodId, formatter, {mode, equals, valuesFormatter})` → `NexusList<T>` | collection property |
+| `_tryInvoke(methodId, args, {signal, returns})` → `Promise<NexusResult<T>>` | `ValueTask` and `ValueTask<T>`, Try surface (§3.11); never rejects |
+| `_tryInvokeVoid(methodId, args)` → `Promise<NexusSendResult>` | `void`, Try surface (§3.11); never rejects |
+
+Every generated proxy also has the getter `results`, the Try surface of its `void`, `ValueTask` and `ValueTask<T>`
+methods (§3.11). The generator gives a method or collection whose JS name equals a `ProxyBase` member above a trailing
+`_` (`_tryInvoke` and `_tryInvokeVoid` included), but a method or collection named `results` is NEXNET041 and the
+export is not generated.
 
 `args` is an `ArgumentsWriter` `(writer) => void` that writes **one MessagePack array** with an element per C#
 parameter in declaration order, excluding the `CancellationToken`; `null` when there are no parameters. For pipe and
@@ -494,7 +502,8 @@ rejects with a `DOMException` named `AbortError` whose `cause` is a `NexusTransp
 `reason`. A call made while not connected still rejects with `NexusTransportError` directly.
 `cause` is set as an own, non-enumerable property, because not every platform's `DOMException` constructor accepts a
 `cause` option; read it as `error.cause`. When the session ends, server-to-client invocations that are queued are
-dropped and those running see `ctx.signal` abort.
+dropped and those running see `ctx.signal` abort. Try calls (§3.11) pending when the session ends resolve with state
+`Disconnected` and the disconnect reason instead; a Try call made while not connected resolves with `NotConnected`.
 
 `ConnectionState`, `ConnectionResultState`, `DisconnectReason` (wire codes 20–38), `RemoteExceptionDetail`,
 `NexusCollectionState`, `NexusCollectionMode` and `DateTimeKind` are frozen objects with the C# values.
@@ -742,6 +751,158 @@ Bridging to OpenTelemetry (`@opentelemetry/api` is not a dependency): create one
 entry with its name, unit and description (the histogram `buckets` as `advice.explicitBucketBoundaries`), forward
 `add`/`record` from a listener, and call `collect` from a batch observable callback. The module comment of
 `src/metrics/NexusMetrics.js` has the complete snippet.
+
+### 3.11 Non-throwing results (Try surface)
+
+**Amendment: Try surface ([#425](https://github.com/Dtronix/NexNet/pull/425)).** Every generated proxy gets a second surface next to its methods, the JavaScript
+counterpart of the C# `Proxy.Try` (`NexusResult<T>`, `NexusResult`, `NexusSendResult` in `NexNet.Invocation`). A
+Try call resolves with its outcome as a value: its promise never rejects for a network, remote, send or cancellation
+outcome. The methods of §3.4 keep their exact behavior (error classes, messages, fields, `cause`). The state codes
+are shared with C# and Java (Java runtime contract section 3.7) and travel in the interop control protocol's
+`tryInvoke` (interop-control-protocol.md §6.5.1).
+
+**Generated shape.**
+
+```js
+export class SampleServerProxy extends ProxyBase {
+  /** @type {SampleServerProxyResults | undefined} */
+  #results;
+
+  /** The Try surface of this proxy; the same frozen object on every read. @returns {SampleServerProxyResults} */
+  get results() {
+    return (this.#results ??= Object.freeze({
+      // C# ValueTask<string> Echo(string value, CancellationToken ct)
+      echo: (value, options) => this._tryInvoke(0, (w) => {
+        w.writeArrayHeader(1);
+        stringFormatter.write(w, value);
+      }, { signal: options?.signal, returns: stringFormatter }),
+      // C# void Notify()
+      notify: () => this._tryInvokeVoid(1, null),
+    }));
+  }
+}
+```
+
+The `.d.ts` declares `readonly results: SampleServerProxyResults` and an interface `<ProxyClass>Results` with one
+member per method, taking the proxy method's parameters (`options?: { signal?: AbortSignal }` where the C# method has
+a `CancellationToken`):
+
+| C# return | `results` member returns | `ProxyBase` method |
+|---|---|---|
+| `void` | `Promise<NexusSendResult>` | `_tryInvokeVoid(methodId, args)` |
+| `ValueTask` | `Promise<NexusResult<void>>` (`value` undefined) | `_tryInvoke(methodId, args, {signal})` |
+| `ValueTask<T>` | `Promise<NexusResult<T>>` | `_tryInvoke(methodId, args, {signal, returns})` |
+| pipe or channel parameter | none: the method is not on `results` | |
+| collection property | none | |
+
+- The Try surface is always generated; there is no attribute or target option for it.
+- Member names are the proxy's method names (after the trailing-`_` rule of §3.4). The arrow functions are created
+  in the class body, so they may call the protected `_tryInvoke*`.
+- A method or collection named `results` collides with the getter: NEXNET041, the export is not generated. The
+  interface name `<ProxyClass>Results` is a generated name like the proxy class name: a declared type of that name in
+  the same output is NEXNET041.
+
+**Result values** (`src/contract/results.js`, exported from the main entries):
+
+```ts
+type NexusResult<T> =
+  | { readonly ok: true;  readonly state: 0; readonly value: T }
+  | { readonly ok: false; readonly state: 1 | 2 | 3 | 4 | 5 | 6 | 7; readonly error: NexusCallError };
+type NexusSendResult =
+  | { readonly ok: true;  readonly state: 0 }
+  | { readonly ok: false; readonly state: 4 | 5 | 6 | 7; readonly error: NexusCallError };
+type NexusCallError = {
+  readonly code: number | null;          // RemoteError: the remote error code, null when the server sent none
+  readonly remoteType: string | null;    // RemoteError: the remote exception type, null when not sent
+  readonly remoteMessage: string | null; // RemoteError: the remote message, null when not sent
+  readonly cause: unknown;               // Canceled: signal.reason; LocalFailure: the error; otherwise undefined
+  readonly disconnectReason: number;     // a DisconnectReason value; below
+  readonly size: number | null;          // TooLarge: the sizes in today's message; null when the peer refused it
+  readonly limit: number | null;
+};
+```
+
+- **State representation.** `state` is the numeric code, the same in C#, Java and JavaScript. Its names are the keys
+  of the frozen enums `NexusResultState` (`Success` 0, `RemoteError` 1, `Unauthorized` 2, `Canceled` 3,
+  `Disconnected` 4, `NotConnected` 5, `TooLarge` 6, `LocalFailure` 7) and `NexusSendState` (`Sent` 0,
+  `Disconnected` 4, `NotConnected` 5, `TooLarge` 6, `LocalFailure` 7), like the other enums of §3.6. A result holds
+  the number only. `ok` is true exactly when `state` is 0; narrow on either.
+- **`disconnectReason`.** `Disconnected`: the reason the session ended with. `NotConnected`: the reason today's
+  `NexusTransportError('Session is not connected.')` carries (`session?.disconnectReason ?? 0`), so the error can be
+  rebuilt. 0 (`None`) for every other state. Cross-language comparisons use it only for `Disconnected`.
+- **No `Error` on the Try path.** Results and `NexusCallError` are plain objects. For `RemoteError`, `Unauthorized`,
+  `Canceled`, `Disconnected`, `NotConnected` and `TooLarge` the runtime constructs no `Error` or `DOMException` for a
+  Try call. `LocalFailure` carries in `cause` the error that already exists for that failure (a formatter's
+  `TypeError`/`RangeError`/`NexusSerializationError`, and the `NexusError`s listed below).
+- **Helpers.** `getValueOrThrow(result)` returns `result.value` or throws; `throwIfFailed(result)` (for a
+  `NexusResult` or a `NexusSendResult`) throws or returns. Both build a new error on each call.
+
+**Mapping of today's outcomes.** `_invoke` (methods with a result):
+
+| Situation | `_invoke` today rejects with | Try state and error |
+|---|---|---|
+| `CompletedResult`, read by `returns` (or no `returns`) | resolves with the value (undefined without `returns`) | `Success`, `value` |
+| `signal` aborted before the call | `cancellationError(signal)` | `Canceled`, `cause` = `signal.reason` |
+| No invocation manager, or not connected (`connectedManager`, `manager.invoke`) | `NexusTransportError('Session is not connected.', { reason })` | `NotConnected`, `disconnectReason` = that `reason` |
+| `args` throws while serializing | that error (`TypeError`, `RangeError`, ...) | `LocalFailure`, `cause` = it |
+| Arguments, or the encoded invocation, larger than `sendMaxMessageSize` | `NexusMessageTooLargeError('The message of <size> bytes exceeds the negotiated maximum of <limit> bytes.')` | `TooLarge`, `size`, `limit` |
+| `signal` aborts while waiting for credit, while streaming, or after send | `cancellationError(signal)`; after send `InvocationCancellation` is sent and the late result consumed | `Canceled`, `cause` = `signal.reason`; the same cancellation is sent |
+| Streamed argument refused with `MessageAbort` `TooLarge` | `NexusMessageTooLargeError('The peer refused the argument as too large.')` | `TooLarge`, `size` and `limit` null |
+| Streamed argument refused with `MessageAbort` `Busy` | `NexusBusyError('The peer has no room for the argument right now.')` | `LocalFailure`, `cause` = that error |
+| Session ended while waiting for credit, before the send, while streaming, or while awaiting the result (`#sendCall`, the gate closing, `#onClose`) | `sessionEndedError(reason)`: `AbortError` whose `cause` is a `NexusTransportError` with `reason` | `Disconnected`, `disconnectReason` = `reason` |
+| Result `Exception` | `remoteInvocationError(detail)` (`NexusRemoteInvocationError`) | `RemoteError`, `code`, `remoteType`, `remoteMessage` (null where the detail has none) |
+| Result `Unauthorized` | `NexusUnauthorizedError('The server refused the invocation: unauthorized.')` | `Unauthorized` |
+| Result `Canceled` | `cancellationError(signal)` when the signal is aborted, else a new `AbortError` | `Canceled`, `cause` = `signal.reason` when aborted, else undefined |
+| Unknown result state | `NexusError('Invalid invocation result state <n>.')` | `LocalFailure`, `cause` = that error |
+| No free invocation ID | `NexusError('All invocation IDs are in use.')` | `LocalFailure`, `cause` = that error |
+| `CompletedResult` without a value while `returns` is set | `NexusError('The result of method <id> carried no value.')` | `LocalFailure`, `cause` = that error |
+| `returns.read` throws | that error (normally `NexusSerializationError`) | `LocalFailure`, `cause` = it |
+| A large-argument stream rejects | that error | `LocalFailure`, `cause` = it |
+
+`_invokeVoid` (fire-and-forget) never throws or rejects today; it logs `Fire-and-forget invocation of method <id>
+failed.` at `warning` with the error. `_tryInvokeVoid` resolves with:
+
+| Situation | Logged error today | Try send state |
+|---|---|---|
+| Handed to the session's write queue (`#onSent`; a streamed argument once fully streamed) | none | `Sent` (it does not mean the method ran) |
+| Not connected | `NexusTransportError('Session is not connected.')` | `NotConnected` |
+| `args` throws | that error | `LocalFailure`, `cause` |
+| Too large (before the send, or refused with `TooLarge`) | `NexusMessageTooLargeError` | `TooLarge` |
+| Session ended while waiting for credit or streaming | `sessionEndedError(reason)` | `Disconnected`, `disconnectReason` |
+| Refused with `Busy`, no free ID, a failed stream | that error | `LocalFailure`, `cause` |
+
+Pipe and channel methods and collections are unchanged.
+
+**`getValueOrThrow` and `throwIfFailed`** throw exactly what the throwing surface rejects with (or, for a send
+result, what `_invokeVoid` logs) in the same situation: same class, `name`, message, fields and `cause`:
+
+| State | Thrown |
+|---|---|
+| `Success` / `Sent` | nothing; `getValueOrThrow` returns `value` |
+| `RemoteError` | `remoteInvocationError({ code, type: remoteType, message: remoteMessage })`, so the message and `code` (0 when null) match today |
+| `Unauthorized` | `new NexusUnauthorizedError('The server refused the invocation: unauthorized.')` |
+| `Canceled` | `cause` when it is not undefined (the `signal.reason`, as `cancellationError(signal)`), else `new DOMException('The operation was aborted.', 'AbortError')` |
+| `Disconnected` | `sessionEndedError(disconnectReason)` |
+| `NotConnected` | `new NexusTransportError('Session is not connected.', { reason: disconnectReason })` |
+| `TooLarge` | `NexusMessageTooLargeError` with today's message: the size/limit text, or 'The peer refused the argument as too large.' when `size` is null |
+| `LocalFailure` | `cause`, as is |
+
+**One mapping in the completion code.** The invocation manager computes a call's outcome once, where it settles the
+call today (`#settle` and its callers: `invoke`'s early returns, `#sendCall`, the stream outcome, `#handleResult`,
+`#onAbort`, `#onClose`), with one mapping function into `{ state, value, error fields }`. Reading the result with
+`returns` moves from `ProxyBase._invoke` into that completion code, so a read failure is mapped there too, and
+`manager.invoke` takes `returns` and a `mode` (`'throw'` or `'try'`). A throwing call then resolves with the value
+or rejects with the error the table above builds (the same function the helpers use); a Try call resolves with the
+result object. `ProxyBase`'s early checks (aborted signal, not connected, argument serialization) go through the
+same function; `_invoke` still reports them as a rejected promise, never a synchronous throw. The throwing path is
+not built on the Try path: no extra promise, `then` or `await` per call (`_invoke` returns the manager's promise). When two outcomes race, the first to settle the call wins, as today.
+
+**Cancellation.** A Try call observes `signal` exactly as `_invoke` does (nothing is sent when it is already
+aborted; `InvocationCancellation` after send) and resolves with `Canceled`, keeping `signal.reason` as `error.cause`
+(undefined when the signal has no reason). The result promise has no cancel of its own.
+
+**Nothing on the Try surface throws or rejects.** JavaScript has no counterpart of the C# `ValueTask` misuse cases
+(reading a result twice, a stale token), so every outcome, a failing formatter included, is a result.
 
 ## 4. Handshake descriptor and binding
 

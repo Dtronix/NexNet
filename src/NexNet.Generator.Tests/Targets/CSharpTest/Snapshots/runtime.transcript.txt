@@ -13,6 +13,13 @@ Big#5 ["18446744073709551615",[125,0,0,131072],["637135238450000000",120],[1,-1]
 Big -> -9007199254740993
 Maybe#6 [null,-2] cancel=None pipe=False
 Maybe -> null
+try Wrap [7] cancel=None
+Try.Wrap -> Success True 5 thrown=null
+try Lookup [1] cancel=After(5ms)
+Try.Lookup -> RemoteError value=null code=42 message=boom thrown=RemoteInvocation
+try Lookup [1] cancel=Token
+try Fire [null,1] cancel=None
+Try.Fire -> Disconnected (SocketError) 4 thrown=Canceled
 list Rt.IRtServer.Shapes #7 ServerToClient Rt.Shape
 list Rt.IRtServer.Shapes #7 ServerToClient Rt.Shape
 INexusList -> A remote proxy exposes 'Shapes' as global::NexNet.Interop.IRemoteList<global::Rt.Shape>: use the property of the proxy class.

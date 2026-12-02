@@ -148,6 +148,53 @@ public final class ChatScaffolding extends ScaffoldingExport<com.acme.chat.ChatS
     }
 
     @Override
+    public CompletableFuture<TryOutcome> tryInvokeByName(com.acme.chat.ChatServerProxy proxy, String method, List<@Nullable Object> arguments,
+                                                         CancellationToken cancellationToken) {
+        switch (method) {
+            case "Notify": {
+                expectArguments(method, arguments, 1);
+                return proxy.tryCall().notify_(TestCodecs.C$1.fromJson(arguments.get(0))).thenApply(TryOutcome::ofSend);
+            }
+            case "Ping": {
+                expectArguments(method, arguments, 0);
+                return proxy.tryCall().ping().thenApply(TryOutcome::ofTask);
+            }
+            case "Add": {
+                expectArguments(method, arguments, 2);
+                return proxy.tryCall().add(TestCodecs.C$0.fromJson(arguments.get(0)), TestCodecs.C$0.fromJson(arguments.get(1)), cancellationToken).thenApply(result$ -> TryOutcome.of(result$, TestCodecs.C$0::toJson));
+            }
+            case "Find": {
+                expectArguments(method, arguments, 2);
+                return proxy.tryCall().find(TestCodecs.C$9.fromJson(arguments.get(0)), TestCodecs.C$1.fromJson(arguments.get(1))).thenApply(result$ -> TryOutcome.of(result$, TestCodecs.C$1::toJson));
+            }
+            case "Items": {
+                expectArguments(method, arguments, 6);
+                return proxy.tryCall().items(TestCodecs.C$10.fromJson(arguments.get(0)), TestCodecs.C$11.fromJson(arguments.get(1)), TestCodecs.C$8.fromJson(arguments.get(2)), TestCodecs.C$12.fromJson(arguments.get(3)), TestCodecs.C$2.fromJson(arguments.get(4)), TestCodecs.C$13.fromJson(arguments.get(5))).thenApply(result$ -> TryOutcome.of(result$, TestCodecs.C$5::toJson));
+            }
+            case "Upload": {
+                throw noTry(method);
+            }
+            case "Stream": {
+                throw noTry(method);
+            }
+            case "Invoke": {
+                expectArguments(method, arguments, 2);
+                return proxy.tryCall().invoke_(TestCodecs.C$0.fromJson(arguments.get(0)), TestCodecs.C$0.fromJson(arguments.get(1))).thenApply(result$ -> TryOutcome.of(result$, TestCodecs.C$3::toJson));
+            }
+            case "HashCode": {
+                expectArguments(method, arguments, 0);
+                return proxy.tryCall().hashCode_().thenApply(TryOutcome::ofTask);
+            }
+            case "Wait": {
+                expectArguments(method, arguments, 0);
+                return proxy.tryCall().wait_(cancellationToken).thenApply(result$ -> TryOutcome.of(result$, TestCodecs.C$14::toJson));
+            }
+            default:
+                throw unknown("method", method, toString());
+        }
+    }
+
+    @Override
     public NexusList<?> list(com.acme.chat.ChatServerProxy proxy, String collection) {
         switch (collection) {
             case "Names":

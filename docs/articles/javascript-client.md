@@ -212,6 +212,48 @@ Proxy methods are camelCase. A C# method that returns `ValueTask<T>` returns a `
 All but `AbortError` extend `NexusError`. Client nexus methods that throw while returning a result send the failure
 to the server; override `onInvocationException(error, methodId)` to send your own `{ code, message }`.
 
+### Non-throwing calls (`results`)
+
+`proxy.results` is the proxy's Try surface, the counterpart of the C# `Proxy.Try` (see
+[Hub Invocations: Results Without Exceptions](hub-invocations.md#results-without-exceptions-try)). Its methods take
+the same parameters as the proxy's and resolve with the outcome as a plain object: the promise never rejects for a
+network, remote, send or cancellation outcome.
+
+| C# method returns | `results` member returns |
+|---|---|
+| `ValueTask<T>` | `Promise<NexusResult<T>>` |
+| `ValueTask` | `Promise<NexusResult<void>>` (`value` undefined) |
+| `void` | `Promise<NexusSendResult>` |
+
+Pipe and channel methods and collections have no `results` member.
+
+```js
+import { NexusResultState } from '@dtronix/nexnet';
+
+const result = await client.proxy.results.history(50, { signal: AbortSignal.timeout(5000) });
+if (result.ok) {
+  show(result.value);
+} else if (result.state === NexusResultState.RemoteError) {
+  console.log(result.error.code, result.error.remoteMessage);
+} else if (result.state === NexusResultState.Disconnected) {
+  console.log('disconnected', result.error.disconnectReason);
+}
+
+const sent = await client.proxy.results.send('hello');   // state 0 (Sent): written to the session
+```
+
+- `state` is the numeric code, the same in every language. `NexusResultState`: `Success` 0, `RemoteError` 1,
+  `Unauthorized` 2, `Canceled` 3, `Disconnected` 4, `NotConnected` 5, `TooLarge` 6, `LocalFailure` 7.
+  `NexusSendState`: `Sent` 0, `Disconnected` 4, `NotConnected` 5, `TooLarge` 6, `LocalFailure` 7. `ok` is true
+  exactly when `state` is 0; TypeScript narrows on either.
+- A failed result has `error`: `code`, `remoteType`, `remoteMessage` for `RemoteError`; `size`, `limit` for
+  `TooLarge`; `cause` for `LocalFailure` (the error) and `Canceled` (`signal.reason`); `disconnectReason` for
+  `Disconnected`.
+- `getValueOrThrow(result)` and `throwIfFailed(result)` (exported from `@dtronix/nexnet`) throw exactly what the
+  regular method rejects with in the same situation, built when they are called.
+- A method or collection named `results`, in a nexus that targets JavaScript, is NEXNET041, as is a type named like
+  the generated `<ProxyClass>Results` interface.
+
 ## 7. Cancellation
 
 A C# `CancellationToken` parameter becomes a trailing `{ signal }` option:
@@ -228,6 +270,8 @@ try {
 
 - Aborted before the call is sent: it rejects with `signal.reason` (or an `AbortError`) and nothing is sent.
 - Aborted after: it rejects at once and the server method's `CancellationToken` is canceled.
+- A `results` call does not reject when aborted: it resolves with a `Canceled` result whose `error.cause` is
+  `signal.reason`. The cancellation reaches the server the same way.
 - In a client nexus method, the `CancellationToken` parameter is an `AbortSignal`, aborted when the server cancels
   the call or the session ends.
 

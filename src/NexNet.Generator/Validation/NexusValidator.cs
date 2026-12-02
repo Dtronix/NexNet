@@ -69,6 +69,10 @@ internal static class NexusValidator
         ValidateUniqueMethodNames(data.NexusInterface, data, diagnostics);
         ValidateUniqueMethodNames(data.ProxyInterface, data, diagnostics);
 
+        // Members named like the proxy's Try surface (NEXNET050) would not compile in the generated proxy.
+        ValidateTrySurfaceNames(data.NexusInterface, data, diagnostics);
+        ValidateTrySurfaceNames(data.ProxyInterface, data, diagnostics);
+
         // Validate versioning consistency
         ValidateVersioning(data, diagnostics);
 
@@ -106,6 +110,43 @@ internal static class NexusValidator
                 method.Name));
         }
     }
+
+    /// <summary>
+    /// Every generated proxy declares a <c>Try</c> accessor and a nested <c>TryMethods</c> struct. A method or
+    /// collection of either nexus interface with one of these names collides with them in the proxy generated for
+    /// that interface (here or in the other side's compilation).
+    /// </summary>
+    private static void ValidateTrySurfaceNames(
+        InvocationInterfaceData iface,
+        NexusGenerationData data,
+        ImmutableArray<Diagnostic>.Builder diagnostics)
+    {
+        foreach (var method in iface.AllMethods)
+        {
+            if (IsTrySurfaceName(method.Name))
+            {
+                diagnostics.Add(CreateDiagnostic(
+                    DiagnosticDescriptors.TryMemberNameCollision,
+                    method.Location ?? data.IdentifierLocation,
+                    iface.TypeName,
+                    method.Name));
+            }
+        }
+
+        foreach (var collection in iface.AllCollections)
+        {
+            if (IsTrySurfaceName(collection.Name))
+            {
+                diagnostics.Add(CreateDiagnostic(
+                    DiagnosticDescriptors.TryMemberNameCollision,
+                    collection.Location ?? data.IdentifierLocation,
+                    iface.TypeName,
+                    collection.Name));
+            }
+        }
+    }
+
+    private static bool IsTrySurfaceName(string name) => name is "Try" or "TryMethods";
 
     private static void ValidateVersioning(
         NexusGenerationData data,

@@ -197,6 +197,102 @@ public class JavaProxyEmitterTests
         await Assert.That(Nexus).Contains("protected abstract CompletableFuture<Void> dispatch_(int arguments, int context, int methodId);");
     }
 
+    // ------------------------------------------------------------------ Try surface (runtime contract §3.7)
+
+    /// <summary>The body of the proxy's <c>TryProxy</c> inner class.</summary>
+    private static string TryProxyBody
+    {
+        get
+        {
+            var start = Proxy.IndexOf("public final class TryProxy {", StringComparison.Ordinal);
+            return Proxy.Substring(start);
+        }
+    }
+
+    [Test]
+    public async Task TryAccessorReturnsOneInstanceOfTheInnerClass()
+    {
+        await Assert.That(Proxy).Contains("private final TryProxy tryProxy$ = new TryProxy();");
+        await Assert.That(Proxy).Contains("public TryProxy tryCall() {\n        return tryProxy$;\n    }");
+        await Assert.That(Proxy).Contains("public final class TryProxy {\n        private TryProxy() {\n        }");
+    }
+
+    [Test]
+    public async Task TryMethodsCallTheTryEntryPoints()
+    {
+        var body = TryProxyBody;
+        await Assert.That(body).Contains("public CompletableFuture<NexusSendResult> notify_(String text) {");
+        await Assert.That(body).Contains("return tryInvokeVoid(0, arguments$);");
+        await Assert.That(body).Contains("public CompletableFuture<NexusResult<Void>> ping() {\n            return tryInvokeTask(1, ArgumentWriter.NONE, null);");
+        await Assert.That(body).Contains("public CompletableFuture<NexusResult<Integer>> add(int a, int b) {\n            return add(a, b, CancellationToken.NONE);");
+        await Assert.That(body).Contains("return tryInvoke(2, arguments$, " + Rt + "INT, cancellationToken);");
+        await Assert.That(body).Contains("public CompletableFuture<NexusResult<@Nullable String>> find(@Nullable Integer id, @Nullable String name) {");
+        await Assert.That(body).Contains("public CompletableFuture<NexusResult<com.acme.chat.@Nullable Item>> invoke_(int w, int pipeId) {");
+        await Assert.That(Proxy).Contains("import com.dtronix.nexnet.NexusResult;\nimport com.dtronix.nexnet.NexusSendResult;\n");
+    }
+
+    [Test]
+    public async Task PipeChannelAndCollectionMembersHaveNoTryMethod()
+    {
+        var body = TryProxyBody;
+        await Assert.That(body).DoesNotContain("upload(");
+        await Assert.That(body).DoesNotContain("stream(");
+        await Assert.That(body).DoesNotContain("NexusList");
+        await Assert.That(body).DoesNotContain("invokePipe");
+        await Assert.That(body).DoesNotContain("invokeChannel");
+    }
+
+    [Test]
+    public async Task TryEntryPointsAreReservedNames()
+    {
+        foreach (var name in new[] { "tryInvoke", "tryInvokeTask", "tryInvokeVoid" })
+            await Assert.That(ProxyEmitter.ReservedMembers).Contains(name);
+    }
+
+    [Test]
+    [Arguments("ValueTask TryCall();", "method 'TryCall'")]
+    [Arguments("void TryCall(int value);", "method 'TryCall'")]
+    [Arguments("[NexusCollection(NexusCollectionMode.ServerToClient)] INexusList<int> TryCall { get; }", "collection 'TryCall'")]
+    public async Task AServerMemberNamedTryCall_Is041(string member, string what)
+    {
+        var run = TargetTestRunner.Run(JavaTestRunner.GlobalOptions("com.acme"), TargetTestRunner.Usings + """
+            using NexNet.Collections;
+            using NexNet.Collections.Lists;
+            namespace Demo;
+
+            public interface IClientNexus { ValueTask Notify(string message); }
+            public interface IServerNexus { MEMBER }
+
+            [Nexus<IClientNexus, IServerNexus>(NexusType = NexusType.Client)]
+            public partial class ClientNexus { }
+
+            [Nexus<IServerNexus, IClientNexus>(NexusType = NexusType.Server, Targets = NexusTargets.Java)]
+            public partial class ServerNexus { }
+            """.Replace("MEMBER", member));
+        await Assert.That(run.Messages("NEXNET041")).IsEquivalentTo(new[]
+        {
+            "Name collision (Java): " + what + " of 'Demo.IServerNexus' maps to 'tryCall', which the generated proxy's Try accessor uses",
+        });
+    }
+
+    [Test]
+    public async Task AClientNexusMethodNamedTryCallIsFine()
+    {
+        var run = TargetTestRunner.Run(JavaTestRunner.GlobalOptions("com.acme"), TargetTestRunner.Usings + """
+            namespace Demo;
+
+            public interface IClientNexus { ValueTask TryCall(); }
+            public interface IServerNexus { ValueTask<int> TryAdd(int a); }
+
+            [Nexus<IClientNexus, IServerNexus>(NexusType = NexusType.Client)]
+            public partial class ClientNexus { }
+
+            [Nexus<IServerNexus, IClientNexus>(NexusType = NexusType.Server, Targets = NexusTargets.Java)]
+            public partial class ServerNexus { }
+            """);
+        await Assert.That(run.Messages("NEXNET041")).IsEmpty();
+    }
+
     // ------------------------------------------------------------------ client nexus
 
     [Test]

@@ -42,6 +42,12 @@ internal partial class InvocationMessage : IMessageBase, IInvocationMessage
     internal PooledArrayBufferWriter? ArgumentsOwner;
 
     /// <summary>
+    /// Sending side: set when the peer refused this invocation's streamed argument (<c>MessageAbort</c>) while it was
+    /// being sent, with the peer's reason. Read by a fire-and-forget call, which has no state to fail.
+    /// </summary>
+    internal LargeMessageAbortReason? ArgumentRefusal;
+
+    /// <summary>
     /// Receiving side: the execution slot this invocation runs in. A pipe or collection method frees it when its pipe
     /// registers, so long-lived pipes do not hold slots.
     /// </summary>
@@ -121,6 +127,7 @@ internal partial class InvocationMessage : IMessageBase, IInvocationMessage
     {
         Interlocked.Exchange(ref _reservedFrom, null)?.Release(_reservedBytes);
         Interlocked.Exchange(ref ArgumentsOwner, null)?.Return();
+        ArgumentRefusal = null;
         Slot = null;
         AuthorizeResult = AuthorizeResult.Allowed;
         QueuedTicks = 0;

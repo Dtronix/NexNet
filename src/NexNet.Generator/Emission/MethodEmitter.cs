@@ -300,41 +300,7 @@ internal static class MethodEmitter
         sb.AppendLine("             {");
         sb.AppendLine("                 var __proxyInvoker = global::System.Runtime.CompilerServices.Unsafe.As<global::NexNet.Invocation.IProxyInvoker>(this);");
 
-        var hasArgs = method.SerializedParameterCount > 0;
-        if (hasArgs)
-        {
-            sb.AppendLine("                 var __args = global::NexNet.Serialization.PooledArrayBufferWriter.Rent();");
-            sb.AppendLine("                 var __writer = new global::NexNet.Serialization.MsgPackWriter(__args);");
-            sb.Append("                 __writer.WriteArrayHeader(").Append(method.SerializedParameterCount).AppendLine(");");
-            foreach (var p in method.Parameters)
-            {
-                if (p.SerializedType == null)
-                    continue;
-                sb.Append("                 ").AppendLine(PrimitiveCodec.WriteStatement(p.SerializedType, p.SerializedValue!, "__writer"));
-            }
-
-            sb.AppendLine("                 __writer.Flush();");
-        }
-
-        // Logging
-        sb.Append("                 __proxyInvoker.Logger?.ProxyLog($\"Proxy Invoking Method: ");
-        sb.Append(method.Name).Append("(");
-        for (var i = 0; i < method.Parameters.Length; i++)
-        {
-            var name = method.Parameters[i].Name;
-            if (method.Parameters[i].IsCancellationToken)
-                sb.Append(name).Append(", ");
-            else
-                sb.Append(name).Append(" = {").Append(name).Append("}, ");
-        }
-
-        if (method.Parameters.Length > 0)
-            sb.Remove(sb.Length - 2, 2);
-
-        sb.AppendLine(");\");");
-        sb.Append("                 ");
-
-        var argsExpression = hasArgs ? "__args, " : "global::System.Memory<byte>.Empty, ";
+        var argsExpression = EmitProxyArgumentsAndLog(sb, method, "                 ", "Proxy Invoking Method: ");
         if (method.IsReturnVoid || method.DuplexPipeParameter != null)
         {
             sb.Append(method.DuplexPipeParameter == null ? "_ = " : "return ");
@@ -356,6 +322,103 @@ internal static class MethodEmitter
         }
 
         sb.AppendLine("             }");
+    }
+
+    /// <summary>
+    /// True when the method gets a member on the proxy's <c>Try</c> surface: every method without a pipe or channel
+    /// parameter.
+    /// </summary>
+    public static bool HasTryMethod(MethodData method) => method.DuplexPipeParameter == null;
+
+    /// <summary>
+    /// Emits the method of the proxy's nested <c>TryMethods</c> struct: the same parameters and argument serialization
+    /// as <see cref="EmitProxyMethodInvocation"/>, calling the non-throwing <c>ProxyTry*</c> entry points of the
+    /// invoker held in the struct's <c>__invoker</c> field.
+    /// </summary>
+    public static void EmitProxyTryMethodInvocation(StringBuilder sb, MethodData method)
+    {
+        const string indent = "                     ";
+        sb.Append("                 public ");
+        if (method.IsReturnVoid)
+            sb.Append("global::System.Threading.Tasks.ValueTask<global::NexNet.Invocation.NexusSendResult> ");
+        else if (method.ReturnType != null)
+            sb.Append("global::System.Threading.Tasks.ValueTask<global::NexNet.Invocation.NexusResult<").Append(method.ReturnType).Append(">> ");
+        else
+            sb.Append("global::System.Threading.Tasks.ValueTask<global::NexNet.Invocation.NexusResult> ");
+
+        sb.Append(method.Name).Append("(");
+        foreach (var parameter in method.Parameters)
+            sb.Append(parameter.Type).Append(" ").Append(parameter.Name).Append(", ");
+
+        if (method.Parameters.Length > 0)
+            sb.Remove(sb.Length - 2, 2);
+
+        sb.AppendLine(")");
+        sb.AppendLine("                 {");
+        sb.Append(indent).AppendLine("var __proxyInvoker = this.__invoker;");
+
+        var argsExpression = EmitProxyArgumentsAndLog(sb, method, indent, "Proxy Try Invoking Method: ");
+        if (method.IsReturnVoid)
+        {
+            sb.Append("return __proxyInvoker.ProxyTryInvokeMethodCore(").Append(method.Id).Append(", ")
+                .Append(argsExpression).AppendLine("global::NexNet.Messages.InvocationFlags.None);");
+        }
+        else
+        {
+            sb.Append("return __proxyInvoker.ProxyTryInvokeAndWaitForResultCore");
+            if (method.ReturnType != null)
+                sb.Append("<").Append(method.ReturnType).Append(">");
+
+            sb.Append("(").Append(method.Id).Append(", ").Append(argsExpression)
+                .Append(method.CancellationTokenParameter != null ? method.CancellationTokenParameter.Name : "null")
+                .AppendLine(");");
+        }
+
+        sb.AppendLine("                 }");
+    }
+
+    /// <summary>
+    /// Emits the argument serialization (an inline MessagePack array in a pooled buffer, when the method has
+    /// serialized arguments) and the proxy log line, then the indent of the invoking statement.
+    /// </summary>
+    /// <returns>The arguments expression for the invoker call, with its trailing separator.</returns>
+    private static string EmitProxyArgumentsAndLog(StringBuilder sb, MethodData method, string indent, string logPrefix)
+    {
+        var hasArgs = method.SerializedParameterCount > 0;
+        if (hasArgs)
+        {
+            sb.Append(indent).AppendLine("var __args = global::NexNet.Serialization.PooledArrayBufferWriter.Rent();");
+            sb.Append(indent).AppendLine("var __writer = new global::NexNet.Serialization.MsgPackWriter(__args);");
+            sb.Append(indent).Append("__writer.WriteArrayHeader(").Append(method.SerializedParameterCount).AppendLine(");");
+            foreach (var p in method.Parameters)
+            {
+                if (p.SerializedType == null)
+                    continue;
+                sb.Append(indent).AppendLine(PrimitiveCodec.WriteStatement(p.SerializedType, p.SerializedValue!, "__writer"));
+            }
+
+            sb.Append(indent).AppendLine("__writer.Flush();");
+        }
+
+        // Logging
+        sb.Append(indent).Append("__proxyInvoker.Logger?.ProxyLog($\"").Append(logPrefix);
+        sb.Append(method.Name).Append("(");
+        for (var i = 0; i < method.Parameters.Length; i++)
+        {
+            var name = method.Parameters[i].Name;
+            if (method.Parameters[i].IsCancellationToken)
+                sb.Append(name).Append(", ");
+            else
+                sb.Append(name).Append(" = {").Append(name).Append("}, ");
+        }
+
+        if (method.Parameters.Length > 0)
+            sb.Remove(sb.Length - 2, 2);
+
+        sb.AppendLine(");\");");
+        sb.Append(indent);
+
+        return hasArgs ? "__args, " : "global::System.Memory<byte>.Empty, ";
     }
 
     /// <summary>
