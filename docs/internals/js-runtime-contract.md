@@ -754,7 +754,7 @@ entry with its name, unit and description (the histogram `buckets` as `advice.ex
 
 ### 3.11 Non-throwing results (Try surface)
 
-**Amendment: Try surface.** Every generated proxy gets a second surface next to its methods, the JavaScript
+**Amendment: Try surface ([#425](https://github.com/Dtronix/NexNet/pull/425)).** Every generated proxy gets a second surface next to its methods, the JavaScript
 counterpart of the C# `Proxy.Try` (`NexusResult<T>`, `NexusResult`, `NexusSendResult` in `NexNet.Invocation`). A
 Try call resolves with its outcome as a value: its promise never rejects for a network, remote, send or cancellation
 outcome. The methods of §3.4 keep their exact behavior (error classes, messages, fields, `cause`). The state codes

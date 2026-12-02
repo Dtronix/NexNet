@@ -312,7 +312,7 @@ name and its wire id (the host MAY use either the name or the id; they always ag
 
 #### 6.5.1 tryInvoke (Try surface)
 
-**Amendment: Try surface.** `tryInvoke` calls a server method through the client runtime's non-throwing surface
+**Amendment: Try surface ([#425](https://github.com/Dtronix/NexNet/pull/425)).** `tryInvoke` calls a server method through the client runtime's non-throwing surface
 (C# `Proxy.Try.<Method>`, Java `proxy.tryCall().<method>`, JavaScript `proxy.results.<method>`; the hosts go through
 the generated scaffolding's `tryInvokeByName`), so a `[ClientMatrix]` test can check that every language reports the
 same state for the same failure. The state codes are those of the runtime contracts (Java runtime contract section

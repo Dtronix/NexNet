@@ -295,7 +295,7 @@ server `INexusList<T>` (protocol specification section 12):
 
 ### 3.7 Non-throwing results (Try surface)
 
-**Amendment: Try surface.** Every generated proxy gets a second surface next to its methods, the Java counterpart of
+**Amendment: Try surface ([#425](https://github.com/Dtronix/NexNet/pull/425)).** Every generated proxy gets a second surface next to its methods, the Java counterpart of
 the C# `Proxy.Try` (`NexusResult<T>`, `NexusResult`, `NexusSendResult` in `NexNet.Invocation`). A Try call returns
 its outcome as a value: its future never completes exceptionally for a network, remote, send or cancellation
 outcome. The methods of sections 3.3 and 4 keep their exact behavior (exception types, messages, causes, executor).
