@@ -15,7 +15,9 @@ import { setInvocationCodec } from '../../src/invocation/codec.js';
 import { getInvocationCounters } from '../../src/invocation/diagnostics.js';
 import { AbortReason, LargeMessageKind, ResultState, decodeInvocation, encodeRemoteErrorDetail } from '../../src/invocation/messages.js';
 import { MessageType } from '../../src/session/protocol.js';
-import { decodeInvocationCancellation, decodeMessageAbort } from '../../src/session/wire.js';
+import { encodeFrame, encodeHeaderOnly } from '../../src/session/frames.js';
+import { decodeInvocationCancellation, decodeMessageAbort, encodeInvocationCredit } from '../../src/session/wire.js';
+import { concat } from '../session/support/LoopbackTransport.js';
 import { connectedHarness, tick, until } from './support/harness.js';
 import { intFormatter, pack, testCodec } from './support/testCodec.js';
 
@@ -305,6 +307,24 @@ describe('Disconnected and NotConnected', () => {
     await h.session.abort(DisconnectReason.Timeout);
     expect(await t).toEqual({ ok: false, state: 4, error: { ...noError, disconnectReason: DisconnectReason.Timeout } });
     expect(await v).toEqual({ ok: false, state: 4, error: { ...noError, disconnectReason: DisconnectReason.Timeout } });
+    await tick();
+    expect(getInvocationCounters()).toEqual(zeroCounters());
+  });
+
+  it('a fire-and-forget call given credit as the session starts disconnecting: Disconnected, not Sent', async () => {
+    const h = await connectedHarness({ greeting: { invocationCredits: 1 } });
+    const first = h.proxy.tryInvoke(0, null);
+    const waitingVoid = h.proxy.tryInvokeVoid(1, null);
+    await tick();
+    expect(getInvocationCounters().creditWaiters).toBe(1);
+    // One chunk: the credit frees the waiting call, then the disconnect byte starts the disconnect before the call
+    // sends (before #onClose), so the session refuses its frame.
+    h.send(concat([encodeFrame(MessageType.InvocationCredit, encodeInvocationCredit(1)), encodeHeaderOnly(DisconnectReason.ServerShutdown)]));
+    const expected = { ok: false, state: NexusSendState.Disconnected, error: { ...noError, disconnectReason: DisconnectReason.ServerShutdown } };
+    expect(await waitingVoid).toEqual(expected);
+    expect(await first).toEqual(expected);
+    await h.client.disconnected;
+    expect(invocations(h).map((i) => i.methodId)).toEqual([0]);
     await tick();
     expect(getInvocationCounters()).toEqual(zeroCounters());
   });

@@ -493,6 +493,14 @@ export class InvocationManager {
     }
 
     if (body.length <= MAX_FRAME_BODY) {
+      // A Try call reports a session that is disconnecting (before #onClose) as Disconnected: `send` would refuse the
+      // frame. The throwing surface keeps its behavior and completes the call as sent.
+      if (call.tryMode && this.#session.isDisconnecting) {
+        this.#releaseCallId(call);
+        this.#gate.release(1); // Taken for nothing: nothing was sent.
+        this.#settle(call, disconnectedResult(this.#session.disconnectReason));
+        return;
+      }
       void this.#session.send(encodeFrame(MessageType.Invocation, body));
       this.#onSent(call);
       return;
