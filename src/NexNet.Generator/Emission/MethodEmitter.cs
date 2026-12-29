@@ -341,7 +341,13 @@ internal static class MethodEmitter
             sb.Append("__proxyInvoker.ProxyInvokeMethodCore(").Append(method.Id).Append(", ");
             sb.Append(argsExpression);
             sb.Append("global::NexNet.Messages.InvocationFlags.")
-                .Append(method.DuplexPipeParameter == null ? "None" : "DuplexPipe").AppendLine(");");
+                .Append(method.DuplexPipeParameter == null ? "None" : "DuplexPipe");
+
+            // The pipe itself, so closing it before the other side answered is not lost.
+            if (method.DuplexPipeParameter is { } pipeParameter)
+                sb.Append(", ").Append(pipeParameter.Name).Append(pipeParameter.IsDuplexChannel ? ".BasePipe" : "");
+
+            sb.AppendLine(");");
         }
         else if (method.IsAsync)
         {

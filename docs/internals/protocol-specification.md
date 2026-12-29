@@ -533,6 +533,9 @@ Each direction of a pipe has a receive window, fixed per side (default 256 KiB, 
 
 - A side closes a pipe by sending `DuplexPipeUpdateState[Complete]`. A side that receives the peer's Complete and
   has not sent its own replies with Complete.
+- An opener that closes a pipe after sending the invocation, but before `Ready` or `Refused` arrived, has no full ID
+  to send Complete with. It keeps the pipe pending, with its local ID and window reserved, and sends Complete (or the
+  half-close, below) as soon as `Ready` arrives; `Refused` releases the pipe at once.
 - A pipe ID and its window reservation are released once a side has both sent and received Complete.
 - While a side is closing (sent, not received), data still arriving is discarded, up to the credit granted.
 - Data after the peer's Complete, beyond the credit, or for an ID that is neither open nor closing is a protocol
