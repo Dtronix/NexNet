@@ -134,6 +134,19 @@ internal abstract class NexusBroadcastClient<TUnion> : NexusBroadcastBase<TUnion
         }
     }
 
+    /// <summary>
+    /// Serializes a collection connection's only argument, the pipe's initial ID.
+    /// </summary>
+    private static NexNet.Serialization.PooledArrayBufferWriter SerializePipeArgument(byte pipeId)
+    {
+        var arguments = NexNet.Serialization.PooledArrayBufferWriter.Rent();
+        var writer = new NexNet.Serialization.MsgPackWriter(arguments);
+        writer.WriteArrayHeader(1);
+        writer.Write(pipeId);
+        writer.Flush();
+        return arguments;
+    }
+
     public async ValueTask<bool> EnableAsync(CancellationToken cancellationToken = default)
     {
         if (_client != null)
@@ -170,9 +183,8 @@ internal abstract class NexusBroadcastClient<TUnion> : NexusBroadcastBase<TUnion
                 null,
                 null,
                 $"Connecting Proxy Collection[{Id}];");
-            var __args = new ValueTuple<byte>(_invoker.ProxyGetDuplexPipeInitialId(pipe));
-            await _invoker.ProxyInvokeMethodCore(Id, NexNet.Internals.PayloadSerializer.Serialize(__args),
-                InvocationFlags.DuplexPipe).ConfigureAwait(false);
+            await _invoker.ProxyInvokeMethodCore(Id, SerializePipeArgument(_invoker.ProxyGetDuplexPipeInitialId(pipe)),
+                InvocationFlags.DuplexPipe, pipe).ConfigureAwait(false);
 
             await pipe.ReadyTask.ConfigureAwait(false);
         }

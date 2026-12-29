@@ -103,7 +103,41 @@ public abstract class ProxyInvocationBase : IProxyInvoker
     ValueTask IProxyInvoker.ProxyInvokeMethodCore(ushort methodId, PooledArrayBufferWriter serializedArguments, InvocationFlags flags)
         => ProxyInvokeMethodCoreInternal(methodId, serializedArguments.WrittenMemory, flags, serializedArguments);
 
-    private async ValueTask ProxyInvokeMethodCoreInternal(ushort methodId, Memory<byte> serializedArguments, InvocationFlags flags, PooledArrayBufferWriter? argumentsOwner)
+    /// <inheritdoc />
+    ValueTask IProxyInvoker.ProxyInvokeMethodCore(ushort methodId, PooledArrayBufferWriter serializedArguments, InvocationFlags flags, INexusDuplexPipe? pipe)
+    {
+        var nexusPipe = Unsafe.As<NexusDuplexPipe>(pipe);
+        try
+        {
+            ArgumentNullException.ThrowIfNull(nexusPipe, nameof(pipe));
+
+            // Before the send: the peer's Ready can arrive before the send returns.
+            nexusPipe.MarkInvoked();
+        }
+        catch
+        {
+            serializedArguments.Return();
+            throw;
+        }
+
+        return InvokePipeMethod(methodId, serializedArguments, flags, nexusPipe);
+    }
+
+    private async ValueTask InvokePipeMethod(ushort methodId, PooledArrayBufferWriter serializedArguments, InvocationFlags flags, NexusDuplexPipe pipe)
+    {
+        try
+        {
+            await ProxyInvokeMethodCoreInternal(methodId, serializedArguments.WrittenMemory, flags, serializedArguments, pipe)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            pipe.Session!.PipeManager.InvocationNotSent(pipe);
+            throw;
+        }
+    }
+
+    private async ValueTask ProxyInvokeMethodCoreInternal(ushort methodId, Memory<byte> serializedArguments, InvocationFlags flags, PooledArrayBufferWriter? argumentsOwner, NexusDuplexPipe? pipe = null)
     {
         // Verify if we are on the server or client.  Server will use the _sessionManager and the client will use _session.
         if (_sessionManager == null && _session?.State != ConnectionState.Connected)
@@ -136,13 +170,19 @@ public abstract class ProxyInvocationBase : IProxyInvoker
                 var streamed = serializedArguments.Length > IInvocationMessage.MaxArgumentSize;
                 if (!streamed)
                 {
-                    await session.SendInvocation(message).ConfigureAwait(false);
+                    // Not sent if the session ended while waiting for credit.
+                    if (!await session.SendInvocation(message).ConfigureAwait(false) && pipe != null)
+                        session.PipeManager.InvocationNotSent(pipe);
                     break;
                 }
 
                 // The session ended while waiting for credit: nothing is sent.
                 if (!await session.TakeInvocationCredit().ConfigureAwait(false))
+                {
+                    if (pipe != null)
+                        session.PipeManager.InvocationNotSent(pipe);
                     break;
+                }
 
                 message.InvocationId = session.SessionInvocationStateManager.GetNextId(true);
                 try
@@ -195,7 +235,8 @@ public abstract class ProxyInvocationBase : IProxyInvoker
                 if (_invocationRouter == null)
                     throw new InvalidOperationException(SessionManagerNullMessage);
 
-                await _invocationRouter.InvokeClientAsync(message, _modeClientArguments![0]).ConfigureAwait(false);
+                if (!await _invocationRouter.InvokeClientAsync(message, _modeClientArguments![0]).ConfigureAwait(false) && pipe != null)
+                    pipe.Session!.PipeManager.InvocationNotSent(pipe);
                 break;
             }
             case ProxyInvocationMode.AllExcept:

@@ -54,6 +54,10 @@ partial class ServerNexus
 }
 ```
 
+## Closing Early
+
+A pipe can be completed or disposed at any time, also right after the call that passes it and before `ReadyTask` completes (for example when an exception leaves an `await using` block). Only that pipe ends: the remote side sees it complete as soon as it has opened it, and the session stays connected. Until then the pipe still counts against `ConfigBase.MaxPipes`.
+
 ## Thread Safety
 
 As with `System.IO.Pipelines`, the `INexusDuplexPipe` is **not thread safe**. You are responsible for ensuring that member calls do not overlap. Do not read and write from multiple threads simultaneously without synchronization.

@@ -65,6 +65,15 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
     private volatile State _currentState = State.Unset;
     private readonly object _stateLock = new();
 
+    // Both directions; a full close is these on top of Ready.
+    private const State BothDirections = State.ClientWriterServerReaderComplete | State.ClientReaderServerWriterComplete;
+
+    // Initiating side, until the peer's Ready arrives (guarded by _stateLock). Unset alone does not tell a pipe the
+    // peer never heard of from one whose Ready is on its way: _invoked does. A close in that time can't be sent, as
+    // the pipe has no full ID yet; it is kept in _deferredClose and sent once Ready arrives.
+    private bool _invoked;
+    private State _deferredClose;
+
     // Two-sided close (docs/internals/flow-control.md, section 4.6). The pipe is freed once this side sent its
     // Complete, received the peer's, and the application released it. Between sending and receiving it is Closing.
     private int _sentClose;
@@ -77,6 +86,7 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
     // acknowledgement, and at most one queued entry per pipe.
     private int _pendingGrant;
     private int _pendingCloseAck;
+    private int _pendingNotify;
     private int _controlQueued;
     private uint _readyWindow;
     private readonly byte[] _windowUpdateBody = new byte[sizeof(uint)];
@@ -290,11 +300,27 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
         var wasUnset = _currentState == State.Unset;
         UpdateState(state);
 
-        // Initiating side: the peer's Ready carried its window; grant ours in return.
         if (wasUnset && (state & State.Ready) != 0 && _session != null)
         {
-            _inputPipeReader.OpenWindow();
-            GrantCredit(_inputPipeReader.Window);
+            // No close is deferred any more once the state is Ready, so this is final.
+            State deferred;
+            lock (_stateLock)
+                deferred = _deferredClose;
+
+            // Initiating side: the peer's Ready carried its window; grant ours in return, unless the pipe closes now.
+            if (deferred != BothDirections)
+            {
+                _inputPipeReader.OpenWindow();
+                GrantCredit(_inputPipeReader.Window);
+            }
+
+            // Closed while the open was in flight: tell the peer now that the pipe has its full ID.
+            if (deferred != State.Unset)
+            {
+                UpdateState(deferred);
+                Volatile.Write(ref _pendingNotify, 1);
+                RequestControl();
+            }
         }
 
         if (state == State.Complete && Interlocked.Exchange(ref _receivedClose, 1) == 0
@@ -326,6 +352,78 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
     {
         Volatile.Write(ref _sentClose, 1);
         Volatile.Write(ref _receivedClose, 1);
+    }
+
+    /// <summary>
+    /// Initiating side: marks the pipe as sent with an invocation, so the peer will answer with Ready or Refused.
+    /// Throws if the pipe can't be sent.
+    /// </summary>
+    internal void MarkInvoked()
+    {
+        lock (_stateLock)
+        {
+            if (Volatile.Read(ref _released) == 1)
+                throw new InvalidOperationException("The pipe was disposed.");
+
+            if (_invoked || _currentState != State.Unset)
+                throw new InvalidOperationException("Pipe is already open on another invocation. Pipes can only be used once.");
+
+            _invoked = true;
+        }
+    }
+
+    /// <summary>
+    /// Initiating side: the invocation was not sent after all, so no Ready will come.
+    /// </summary>
+    internal void MarkNotInvoked()
+    {
+        lock (_stateLock)
+        {
+            _invoked = false;
+
+            // Released while the send was in progress: it was waiting for a Ready.
+            if (_currentState == State.Unset && Volatile.Read(ref _released) == 1)
+                MarkClosedWithoutExchange();
+        }
+    }
+
+    /// <summary>
+    /// Releases a pipe that is not open yet. If it was sent with an invocation its close is deferred until the peer's
+    /// Ready, and the pipe keeps its ID and window until the close was exchanged; otherwise there is nothing to
+    /// exchange. Returns false if the pipe is open and has to be closed normally.
+    /// </summary>
+    internal bool TryReleaseUnopened()
+    {
+        lock (_stateLock)
+        {
+            if (_currentState != State.Unset)
+                return false;
+
+            _deferredClose = BothDirections;
+            if (!_invoked)
+                MarkClosedWithoutExchange();
+
+            MarkReleased();
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Completes <paramref name="directions"/> on this side of a pipe that is not open yet and keeps them to be sent
+    /// once the peer's Ready arrives. Returns false if the pipe is open.
+    /// </summary>
+    private bool TryDeferClose(State directions)
+    {
+        lock (_stateLock)
+        {
+            if (_currentState != State.Unset)
+                return false;
+
+            _deferredClose |= directions;
+        }
+
+        CompleteDirections(directions, State.Unset);
+        return true;
     }
 
     /// <summary>
@@ -405,7 +503,7 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
     }
 
     /// <summary>
-    /// Sends the pending window grant and close acknowledgement. Called by the session's control sender.
+    /// Sends the pending window grant, deferred close and close acknowledgement. Called by the session's control sender.
     /// </summary>
     internal async ValueTask SendPendingControl()
     {
@@ -428,14 +526,21 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
                 new ReadOnlySequence<byte>(_windowUpdateBody)).ConfigureAwait(false);
         }
 
+        if (Interlocked.Exchange(ref _pendingNotify, 0) == 1)
+            await NotifyState().ConfigureAwait(false);
+
         if (Interlocked.Exchange(ref _pendingCloseAck, 0) == 1)
             await CloseAsync().ConfigureAwait(false);
+
+        // A pipe released before it was open closes here, possibly after the peer's Complete arrived: nothing else
+        // would free it then.
+        if (IsFullyClosed)
+            session.PipeManager?.FreeIfClosed(this);
     }
 
     public ValueTask CompleteAsync()
     {
-        if (_currentState == State.Complete 
-            || _currentState == State.Unset)
+        if (_currentState == State.Complete || TryDeferClose(BothDirections))
             return default;
 
         var stateChanged = UpdateState(State.Complete);
@@ -513,6 +618,16 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
     /// <returns>True if the state changed, false if it did not change.</returns>
     public bool UpdateState(State updatedState, bool remove = false)
     {
+        // One side of a pipe completed before it is open: sent once it is.
+        if (!remove
+            && _session != null
+            && updatedState != State.Unset
+            && (updatedState & ~BothDirections) == 0
+            && TryDeferClose(updatedState))
+        {
+            return false;
+        }
+
         // Get a copy of the current state.
         var currentState = _currentState;
         if (_session == null
@@ -523,15 +638,15 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
             return false;
         }
 
-        var isServer = _session.IsServer;
-
         Logger?.LogTrace($"Current State: {currentState}; Update State: {updatedState};");
 
         if (currentState == State.Unset)
         {
             if (updatedState == State.Ready)
             {
-                _currentState = State.Ready;
+                // Under the lock: a close is either deferred before this or sees the pipe open.
+                lock (_stateLock)
+                    _currentState = State.Ready;
 
                 // Set the ready task.
                 _readyTcs.TrySetResult();
@@ -549,6 +664,41 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
                 return false;
             }
         }
+
+        CompleteDirections(updatedState, currentState);
+
+        // Use lock to ensure atomic read-modify-write operations on state
+        lock (_stateLock)
+        {
+            if (remove)
+            {
+                // Remove the state from the current state.
+                _currentState &= ~updatedState;
+            }
+            else
+            {
+                // Add the state to the current state.
+                _currentState |= updatedState;
+            }
+        }
+
+        // Check if the pipe is complete.
+        if ((_currentState & State.Complete) == State.Complete)
+        {
+            // Set the complete task.
+            _completeTcs.TrySetResult();
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Completes this side's reader and writer for the directions in <paramref name="updatedState"/> that are not in
+    /// <paramref name="currentState"/> yet.
+    /// </summary>
+    private void CompleteDirections(State updatedState, State currentState)
+    {
+        var isServer = _session!.IsServer;
 
         if (HasState(updatedState, currentState, State.ClientReaderServerWriterComplete))
         {
@@ -579,30 +729,6 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
                 _outputPipeWriter.CancelPendingFlush();
             }
         }
-
-        // Use lock to ensure atomic read-modify-write operations on state
-        lock (_stateLock)
-        {
-            if (remove)
-            {
-                // Remove the state from the current state.
-                _currentState &= ~updatedState;
-            }
-            else
-            {
-                // Add the state to the current state.
-                _currentState |= updatedState;
-            }
-        }
-
-        // Check if the pipe is complete.
-        if ((_currentState & State.Complete) == State.Complete)
-        {
-            // Set the complete task.
-            _completeTcs.TrySetResult();
-        }
-
-        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -620,8 +746,8 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
         _inputPipeReader.Dispose();
         _outputPipeWriter.Dispose();
 
-        // Close everything.
-        if (_currentState != State.Complete)
+        // Close everything. A pipe that never opened has nothing left to close here (see TryReleaseUnopened).
+        if (_currentState != State.Complete && _currentState != State.Unset)
         {
             Logger?.LogError($"Resetting and Sending pipe: {Id} {_currentState}");
             UpdateState(State.Complete);

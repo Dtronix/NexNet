@@ -87,6 +87,21 @@ public interface IProxyInvoker
     }
 
     /// <summary>
+    /// Invokes a pipe or channel method with arguments written into a pooled buffer. The buffer is returned to its pool
+    /// once the invocation message has been sent.
+    /// </summary>
+    /// <param name="methodId">Method ID to invoke.</param>
+    /// <param name="serializedArguments">Arguments, with the pipe as its <see cref="ProxyGetDuplexPipeInitialId"/>.</param>
+    /// <param name="flags">Special flags for the invocation of this method.</param>
+    /// <param name="pipe">
+    /// The pipe named in the arguments. It is marked as sent, so closing it before the other side has answered closes
+    /// it there too.
+    /// </param>
+    /// <returns>Task which returns when the invocations messages have been issued.</returns>
+    /// <exception cref="InvalidOperationException">The pipe was disposed or already sent with another invocation.</exception>
+    ValueTask ProxyInvokeMethodCore(ushort methodId, PooledArrayBufferWriter serializedArguments, InvocationFlags flags, INexusDuplexPipe? pipe);
+
+    /// <summary>
     /// Invokes a method with arguments written into a pooled buffer and waits for completion.
     /// The buffer is returned to its pool when the invocation completes.
     /// </summary>

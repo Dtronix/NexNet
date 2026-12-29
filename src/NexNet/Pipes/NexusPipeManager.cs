@@ -27,7 +27,8 @@ internal class NexusPipeManager
     private int _openPipes;
 
     // Waiters for pipes to be freed (see WaitFreedAsync). Guards the removal of a pipe from _activePipes in TryFree,
-    // so a waiter either sees the pipe gone or is completed by that TryFree.
+    // so a waiter either sees the pipe gone or is completed by that TryFree, and its move from the partial to the full
+    // ID, so IsActive never misses a pipe in between.
     private readonly Lock _freedLock = new Lock();
     private Dictionary<NexusDuplexPipe, TaskCompletionSource>? _freedWaiters;
 
@@ -250,27 +251,53 @@ internal class NexusPipeManager
     {
         _logger?.LogTrace($"ReturnPipe(P{pipe.Id});");
         var nexusPipe = (NexusDuplexPipe)pipe;
-        if (!_activePipes.TryGetValue(KeyOf(nexusPipe), out var active) || !ReferenceEquals(active, nexusPipe))
-            return;
+
+        // Under the lock: the peer's Ready may be moving the pipe from its partial to its full ID.
+        lock (_freedLock)
+        {
+            if (!IsActive(nexusPipe))
+                return;
+        }
 
         await ReleasePipe(nexusPipe).ConfigureAwait(false);
     }
 
     /// <summary>
     /// The application is done with a pipe: send this side's Complete if needed and free the pipe once the peer has
-    /// closed it too. A pipe the peer never opened is freed at once.
+    /// closed it too. A pipe the peer never heard of, or refused, is freed at once; one whose Ready is still on its way
+    /// keeps its ID and window, and closes when that arrives.
     /// </summary>
     private async ValueTask ReleasePipe(NexusDuplexPipe pipe)
     {
-        var neverOpened = pipe.CurrentState == State.Unset;
-        if (!neverOpened)
+        if (!pipe.TryReleaseUnopened())
             await pipe.CloseAsync().ConfigureAwait(false);
 
         pipe.Dispose();
         pipe.MarkReleased();
 
-        if (neverOpened)
-            pipe.MarkClosedWithoutExchange();
+        TryFree(pipe);
+    }
+
+    /// <summary>
+    /// The invocation that names a rented pipe was not sent, so the peer will never answer it. The pipe can be sent
+    /// again; if it was released meanwhile, it is freed.
+    /// </summary>
+    public void InvocationNotSent(NexusDuplexPipe pipe)
+    {
+        pipe.MarkNotInvoked();
+        FreeIfClosed(pipe);
+    }
+
+    /// <summary>
+    /// Frees a pipe if its close is complete and this manager still holds it.
+    /// </summary>
+    public void FreeIfClosed(NexusDuplexPipe pipe)
+    {
+        lock (_freedLock)
+        {
+            if (_isCanceled || !IsActive(pipe))
+                return;
+        }
 
         TryFree(pipe);
     }
@@ -481,17 +508,25 @@ internal class NexusPipeManager
                 {
                     var localIdByte = ExtractLocalId(id, _session.IsServer);
                     var partialId = GetPartialIdFromLocalId(localIdByte);
-                    if (!_activePipes.TryRemove(partialId, out pipe))
+
+                    // Under the lock, so a release at the same time finds the pipe under one of its IDs.
+                    lock (_freedLock)
+                    {
+                        if (_activePipes.TryRemove(partialId, out pipe))
+                        {
+                            // Move the pipe to the main active pipes.
+                            _activePipes.TryAdd(id, pipe);
+
+                            // Set the full ID of the pipe.
+                            pipe.Id = id;
+                        }
+                    }
+
+                    if (pipe == null)
                     {
                         _logger?.LogTrace($"Could not find pipe with Full ID of P{id} and initial ID of {localIdByte}");
                         return DisconnectReason.ProtocolError;
                     }
-
-                    // Move the pipe to the main active pipes.
-                    _activePipes.TryAdd(id, pipe);
-
-                    // Set the full ID of the pipe.
-                    pipe.Id = id;
 
                     return pipe.OnRemoteState(state, window);
                 }

@@ -60,4 +60,97 @@ internal class NexusPipeManagerTests
         Assert.ThrowsExactly<NexusBusyException>(() => manager.RentPipe());
         await Assert.That(session.Budget.Reserved).IsEqualTo(session.Config.PipeWindow);
     }
+
+    private static readonly ushort PartialId = NexusPipeManager.ComposeId(1, 0);
+    private static readonly ushort FullId = NexusPipeManager.ComposeId(1, 1);
+
+    private static (NexusPipeManager Manager, MockNexusSession Session, RentedNexusDuplexPipe Pipe) RentOnClient()
+    {
+        var session = new MockNexusSession { Config = CreateConfig(), IsServer = false, PoolManager = new NexNet.Pools.PoolManager() };
+        var manager = new NexusPipeManager();
+        manager.Setup(session);
+        session.PipeManager = manager;
+        return (manager, session, (RentedNexusDuplexPipe)manager.RentPipe()!);
+    }
+
+    [Test]
+    public async Task DisposedBeforeSent_IsFreedAtOnce()
+    {
+        var (manager, session, pipe) = RentOnClient();
+
+        await pipe.DisposeAsync();
+
+        await Assert.That(manager.OpenPipes).IsEqualTo(0);
+        await Assert.That(session.Budget.Reserved).IsEqualTo(0);
+        Assert.ThrowsExactly<InvalidOperationException>(() => pipe.MarkInvoked());
+    }
+
+    [Test]
+    public async Task MarkInvoked_Twice_Throws()
+    {
+        var (_, _, pipe) = RentOnClient();
+        pipe.MarkInvoked();
+
+        Assert.ThrowsExactly<InvalidOperationException>(() => pipe.MarkInvoked());
+    }
+
+    [Test]
+    public async Task DisposedWhileInFlight_KeepsItsIdUntilTheCloseIsExchanged()
+    {
+        var (manager, session, pipe) = RentOnClient();
+        pipe.MarkInvoked();
+        await pipe.DisposeAsync();
+
+        await Assert.That(manager.OpenPipes).IsEqualTo(1);
+        await Assert.That(session.SentMessages).IsEmpty();
+
+        // The peer's method may return at once, so its Complete can arrive before the deferred one is sent.
+        await Assert.That(manager.UpdateState(FullId, NexusDuplexPipe.State.Ready, 1024)).IsEqualTo(DisconnectReason.None);
+        await Assert.That(manager.UpdateState(FullId, NexusDuplexPipe.State.Complete)).IsEqualTo(DisconnectReason.None);
+
+        await manager.WaitFreedAsync(pipe).Timeout(5);
+        await Assert.That(manager.OpenPipes).IsEqualTo(0);
+        await Assert.That(session.Budget.Reserved).IsEqualTo(0);
+        await Assert.That(session.SentMessages.Count).IsEqualTo(1).Because("Complete is sent once");
+    }
+
+    [Test]
+    public async Task DisposedWhileInFlight_IsFreedWhenRefused()
+    {
+        var (manager, session, pipe) = RentOnClient();
+        pipe.MarkInvoked();
+        await pipe.DisposeAsync();
+
+        await Assert.That(manager.UpdateState(PartialId, NexusDuplexPipe.State.Refused)).IsEqualTo(DisconnectReason.None);
+
+        await Assert.That(manager.OpenPipes).IsEqualTo(0);
+        await Assert.That(session.SentMessages).IsEmpty();
+    }
+
+    [Test]
+    public async Task DisposedWhileSending_IsFreedWhenTheSendFails()
+    {
+        var (manager, _, pipe) = RentOnClient();
+        pipe.MarkInvoked();
+        await pipe.DisposeAsync();
+        await Assert.That(manager.OpenPipes).IsEqualTo(1);
+
+        manager.InvocationNotSent(pipe);
+
+        await Assert.That(manager.OpenPipes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task NotSent_CanBeSentAgainOrDisposed()
+    {
+        var (manager, _, pipe) = RentOnClient();
+        pipe.MarkInvoked();
+        manager.InvocationNotSent(pipe);
+
+        pipe.MarkInvoked();
+        manager.InvocationNotSent(pipe);
+        await pipe.DisposeAsync();
+
+        await Assert.That(manager.OpenPipes).IsEqualTo(0);
+    }
 }
