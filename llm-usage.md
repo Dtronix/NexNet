@@ -603,6 +603,11 @@ public async ValueTask Upload(INexusDuplexPipe pipe) {
 }
 ```
 
+- Dispose rented pipes (`await using var pipe = client.CreatePipe();`): `CompleteAsync` alone keeps the `MaxPipes` slot.
+- Closing before `ReadyTask` completes is safe and ends only that pipe. Early dispose cancels `ReadyTask`/`CompleteTask`.
+- One call per pipe: a reused or disposed pipe throws `InvalidOperationException`. After a call that threw, the pipe can
+  be passed again.
+- `ReadyTask` throws `NexusBusyException` when the remote side refuses the pipe or its large argument.
 - Relay: `await source.ForwardToAsync(destination, ct)` copies with flow control (a slow destination stalls the
   source), half-closes the destination's output when the source completes, never completes the source. Cancel:
   `OperationCanceledException`, neither pipe completed.

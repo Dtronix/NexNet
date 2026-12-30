@@ -1,6 +1,10 @@
 using System.Buffers;
+using NexNet.IntegrationTests.Metrics;
 using NexNet.IntegrationTests.TestInterfaces;
+using NexNet.Invocation;
+using NexNet.Messages;
 using NexNet.Pipes;
+using NexNet.Serialization;
 
 #pragma warning disable VSTHRD200
 
@@ -179,5 +183,108 @@ internal class PipeCloseBeforeReadyTests : BaseTests
 
         await WaitUntil(() => Volatile.Read(ref closed) == iterations, "every server method must see its pipe complete");
         await Assert.That(opened).IsEqualTo(iterations);
+    }
+
+    [Test]
+    [Transports(Type.Uds, Type.Tcp)]
+    public async Task RefusedLargeArgument_RefusesThePipeAndFreesItsSlot(Type type)
+    {
+        AuthPipeServerNexus? serverNexus = null;
+        var ran = 0;
+        var server = CreateServer<AuthPipeServerNexus, AuthPipeServerNexus.ClientProxy>(CreateServerConfig(type), nexus =>
+        {
+            serverNexus = nexus;
+            nexus.ProtectedPipeHandler = (_, _) =>
+            {
+                Interlocked.Increment(ref ran);
+                return default;
+            };
+        });
+        await server.StartAsync().Timeout(5);
+        var (client, _) = CreateClient<AuthPipeClientNexus, AuthPipeClientNexus.ServerProxy>(CreateClientConfig(type));
+        await client.ConnectAsync().Timeout(5);
+        await client.Proxy.Ping(1).Timeout(5);
+
+        // The server has no room for a large argument until this is released.
+        var budget = serverNexus!.Context.Session.Budget;
+        var taken = budget.Limit - budget.Reserved;
+        await Assert.That(budget.TryReserve(taken)).IsTrue();
+        var argument = new string('a', 200 * 1024);
+
+        for (var i = 0; i < 10; i++)
+        {
+            await using var pipe = client.CreatePipe();
+            await client.Proxy.ProtectedPipe(argument, pipe).Timeout(5);
+            if (i % 2 == 0)
+                await Assert.ThrowsExactlyAsync<NexusBusyException>(async () => await pipe.ReadyTask.Timeout(5));
+        }
+
+        await WaitUntil(() => client.Session!.PipeManager.OpenPipes == 0, "refused pipes must free their slots");
+        await WaitUntil(() => client.Session!.SessionInvocationStateManager.ReservedIdCount == 0, "refused opens must release their IDs");
+
+        // The same call works once there is room.
+        budget.Release(taken);
+        await using (var pipe = client.CreatePipe())
+        {
+            await client.Proxy.ProtectedPipe(argument, pipe).Timeout(5);
+            await pipe.ReadyTask.Timeout(5);
+        }
+
+        await WaitUntil(() => client.Session!.PipeManager.OpenPipes == 0, "the closed pipe must free its slot");
+        await Assert.That(client.Session!.SessionInvocationStateManager.ReservedIdCount).IsEqualTo(0);
+        await Assert.That(ran).IsEqualTo(1);
+        await Assert.That(client.State).IsEqualTo(ConnectionState.Connected);
+    }
+
+    [Test]
+    [Transports(Type.Uds, Type.Tcp)]
+    public async Task PipeSentToAnUnknownClient_IsFreedWhenDisposed(Type type)
+    {
+        var open = -1;
+        var server = CreateServer(CreateServerConfig(type), nexus =>
+        {
+            nexus.ServerTaskEvent = async n =>
+            {
+                var pipe = n.Context.CreatePipe();
+                await n.Context.Clients.Client(long.MaxValue).ClientTaskValueWithDuplexPipe(pipe);
+                await pipe.DisposeAsync();
+                open = n.Context.Session.PipeManager.OpenPipes;
+            };
+        });
+        await server.StartAsync().Timeout(5);
+        var (client, _) = CreateClient(CreateClientConfig(type));
+        await client.ConnectAsync().Timeout(5);
+
+        await client.Proxy.ServerTask().Timeout(5);
+
+        await Assert.That(open).IsEqualTo(0);
+    }
+
+    [Test]
+    [Transports(Type.Uds)]
+    public async Task ProxyFromAnOlderGenerator_LogsOneWarning(Type type)
+    {
+        var server = CreateServer(CreateServerConfig(type), nexus => nexus.ServerTaskValueWithDuplexPipeEvent = (_, _) => default);
+        await server.StartAsync().Timeout(5);
+        var logger = new CapturingLogger();
+        var (client, _) = CreateClient(CreateClientConfigWithLog(type, logger));
+        await client.ConnectAsync().Timeout(5);
+        IProxyInvoker invoker = client.Proxy;
+
+        // What the 0.21 generator emitted for ServerTaskValueWithDuplexPipe: the pipe's ID, but not the pipe.
+        const ushort pipeMethodId = 10;
+        for (var i = 0; i < 2; i++)
+        {
+            await using var pipe = client.CreatePipe();
+            var arguments = PooledArrayBufferWriter.Rent();
+            var writer = new MsgPackWriter(arguments);
+            writer.WriteArrayHeader(1);
+            writer.Write(invoker.ProxyGetDuplexPipeInitialId(pipe));
+            writer.Flush();
+            await invoker.ProxyInvokeMethodCore(pipeMethodId, arguments, InvocationFlags.DuplexPipe).Timeout(5);
+            await pipe.ReadyTask.Timeout(5);
+        }
+
+        await Assert.That(logger.Warnings.Count(w => w.Contains("older NexNet.Generator"))).IsEqualTo(1);
     }
 }

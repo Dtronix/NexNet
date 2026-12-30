@@ -478,6 +478,8 @@ one frame. The reservation is held until the inner message has been processed.
 
 - A receiver that refuses a stream sends `MessageAbort(Busy)` (or `TooLarge`). The sender stops and replies
   `MessageAbort(Ack)`; no chunk follows the Ack. A refused argument fails its call.
+- If the refused argument was to open a pipe (§7.1), the pipe is refused with it: neither `Ready` nor `Refused` follows.
+  The refusal can arrive after the last chunk was sent, so the opener keeps the invocation ID until the pipe is answered.
 - A sender that stops on its own (the caller canceled) sends `MessageAbort(Cancelled)`; no chunk follows.
 - A stream closes when the receiver has seen `totalLength` bytes, an Ack, or the sender's abort. An abort for an
   unknown stream is ignored, as it can race with completion.

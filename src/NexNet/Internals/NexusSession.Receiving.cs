@@ -856,6 +856,9 @@ internal partial class NexusSession<TNexus, TProxy>
                         SessionInvocationStateManager.FailInvocation(abort.InvocationId, abort.Reason == LargeMessageAbortReason.Busy
                             ? new NexusBusyException("The peer has no room for the argument right now.")
                             : new NexusMessageTooLargeException(0, SendMaxMessageSize));
+
+                        // If it was to open a pipe, neither Ready nor Refused will come.
+                        PipeManager.RefuseStreamedOpen(abort.InvocationId);
                     }
                 }
                 else

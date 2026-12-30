@@ -42,6 +42,11 @@ internal partial class InvocationMessage : IMessageBase, IInvocationMessage
     internal PooledArrayBufferWriter? ArgumentsOwner;
 
     /// <summary>
+    /// Sending side: the pipe this invocation opens, or null.
+    /// </summary>
+    internal NexNet.Pipes.NexusDuplexPipe? OpenedPipe;
+
+    /// <summary>
     /// Receiving side: the execution slot this invocation runs in. A pipe or collection method frees it when its pipe
     /// registers, so long-lived pipes do not hold slots.
     /// </summary>
@@ -121,6 +126,7 @@ internal partial class InvocationMessage : IMessageBase, IInvocationMessage
     {
         Interlocked.Exchange(ref _reservedFrom, null)?.Release(_reservedBytes);
         Interlocked.Exchange(ref ArgumentsOwner, null)?.Return();
+        OpenedPipe = null;
         Slot = null;
         AuthorizeResult = AuthorizeResult.Allowed;
         QueuedTicks = 0;

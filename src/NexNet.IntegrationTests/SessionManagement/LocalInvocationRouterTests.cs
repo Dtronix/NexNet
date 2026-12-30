@@ -119,6 +119,29 @@ internal class LocalInvocationRouterTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task InvokeClientAsync_BusySession_ReportsWhetherCreditCame(bool hasCredit)
+    {
+        var session = new MockNexusSession { Id = 1, WriteResult = NexNet.Internals.InvocationWriteResult.Busy, HasCredit = hasCredit };
+        _context.Sessions.TryAdd(1, session);
+
+        var result = await _router.InvokeClientAsync(CreateTestMessage(), sessionId: 1);
+
+        await Assert.That(result).IsEqualTo(hasCredit);
+        await Assert.That(session.SentMessages).Count().IsEqualTo(hasCredit ? 1 : 0);
+    }
+
+    [Test]
+    public async Task InvokeClientAsync_ClosedSession_ReturnsFalse()
+    {
+        var session = new MockNexusSession { Id = 1, WriteResult = NexNet.Internals.InvocationWriteResult.Failed };
+        _context.Sessions.TryAdd(1, session);
+
+        await Assert.That(await _router.InvokeClientAsync(CreateTestMessage(), sessionId: 1)).IsFalse();
+    }
+
+    [Test]
     public async Task InvokeClientsAsync_MultipleIds_SendsToAllExisting()
     {
         var session1 = new MockNexusSession { Id = 1 };

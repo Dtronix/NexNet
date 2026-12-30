@@ -180,6 +180,9 @@ Ignore an `Abort` for an unknown key, since it can race with completion. Dispose
 - Data after the peer's Complete, data beyond the granted credit, or data for an id that is in neither the active
   nor the closing set → protocol violation.
 - A pipe that stays Closing past `ProgressTimeout` disconnects the session.
+- A pipe closed by its opener before Ready is not Closing yet: the close is kept and sent once Ready arrives, and the
+  id and window stay reserved until then. Refused, or a refused argument, frees it at once. `ProgressTimeout` does not
+  cover this wait.
 
 ### 4.7 Invocation credits
 

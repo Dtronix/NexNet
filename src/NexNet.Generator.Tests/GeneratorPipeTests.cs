@@ -91,4 +91,28 @@ partial class ServerNexus : IServerNexus {
         await Assert.That(diagnostic).IsEmpty();
     }
 
+    [Test]
+    public async Task ProxyPassesThePipeToTheInvoker()
+    {
+        var compilation = CSharpGeneratorRunner.CreateCompilation("""
+using NexNet;
+using NexNet.Pipes;
+using System.Threading.Tasks;
+namespace NexNetDemo;
+partial interface IClientNexus { }
+partial interface IServerNexus
+{
+    ValueTask Upload(int size, INexusDuplexPipe file);
+    ValueTask Items(INexusDuplexChannel<int> items);
+}
+[Nexus<IClientNexus, IServerNexus>(NexusType = NexusType.Client)]
+partial class ClientNexus { }
+""");
+        var (_, result, errors) = CSharpGeneratorRunner.RunGeneratorWithResult(compilation);
+
+        await Assert.That(errors).IsEmpty();
+        var source = result.GeneratedTrees.Single(t => t.FilePath.EndsWith("ClientNexus.Nexus.g.cs")).ToString();
+        await Assert.That(source).Contains("InvocationFlags.DuplexPipe, file);");
+        await Assert.That(source).Contains("InvocationFlags.DuplexPipe, items.BasePipe);");
+    }
 }

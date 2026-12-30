@@ -40,6 +40,12 @@ internal class MockNexusSession : INexusSession
     // Flag to simulate send failures
     public bool ShouldFailSend { get; set; }
 
+    // What TryWriteInvocation reports without writing; null writes the message.
+    public InvocationWriteResult? WriteResult { get; set; }
+
+    // False simulates that no invocation credit came in time.
+    public bool HasCredit { get; set; } = true;
+
     public ValueTask SendMessage<TMessage>(TMessage body, CancellationToken cancellationToken = default)
         where TMessage : IMessageBase
     {
@@ -53,6 +59,9 @@ internal class MockNexusSession : INexusSession
     public async ValueTask<bool> SendInvocation<TMessage>(TMessage message, CancellationToken cancellationToken = default, TimeSpan? creditTimeout = null)
         where TMessage : IMessageBase
     {
+        if (!HasCredit)
+            return false;
+
         await SendMessage(message, cancellationToken);
         return true;
     }
@@ -62,6 +71,9 @@ internal class MockNexusSession : INexusSession
     {
         if (ShouldFailSend)
             throw new InvalidOperationException("Simulated send failure");
+
+        if (WriteResult is { } result)
+            return result;
 
         SentMessages.Add(message!);
         return InvocationWriteResult.Written;
@@ -127,6 +139,8 @@ internal class MockSessionInvocationStateManager : ISessionInvocationStateManage
 {
     private ushort _invocationId = 0;
 
+    public List<ushort> ReleasedIds { get; } = new();
+
     public ushort GetNextId(bool addToCurrentInvocations)
     {
         return ++_invocationId;
@@ -144,10 +158,7 @@ internal class MockSessionInvocationStateManager : ISessionInvocationStateManage
         // No-op for testing
     }
 
-    public void ReleaseId(ushort invocationId)
-    {
-        // No-op for testing
-    }
+    public void ReleaseId(ushort invocationId) => ReleasedIds.Add(invocationId);
 
     public ValueTask InvokeMethodWithResultCore(
         RegisteredInvocationState state,
