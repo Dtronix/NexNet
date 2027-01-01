@@ -232,7 +232,7 @@ internal class PipeCloseBeforeReadyTests : BaseTests
 
         await WaitUntil(() => client.Session!.PipeManager.OpenPipes == 0, "the closed pipe must free its slot");
         await Assert.That(client.Session!.SessionInvocationStateManager.ReservedIdCount).IsEqualTo(0);
-        await Assert.That(ran).IsEqualTo(1);
+        await WaitUntil(() => Volatile.Read(ref ran) == 1, "the call must run once there is room");
         await Assert.That(client.State).IsEqualTo(ConnectionState.Connected);
     }
 
