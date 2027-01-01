@@ -20,7 +20,10 @@ internal interface IPipeStateManager
     /// </summary>
     /// <param name="updatedState">The state to update to.</param>
     /// <param name="remove">Removes the state from the pipe. Otherwise it is added.</param>
-    /// <returns>True if the state changed, false if it did not change.</returns>
+    /// <returns>
+    /// True if the state changed and the other end has to be notified. False if it did not change, or if the change is
+    /// deferred until the pipe is ready.
+    /// </returns>
     bool UpdateState(NexusDuplexPipe.State updatedState, bool remove = false);
 
     /// <summary>

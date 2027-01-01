@@ -41,7 +41,8 @@ internal interface ISessionInvocationStateManager
 
     /// <summary>
     /// Outbound invocation IDs this session holds: calls awaiting their result, calls canceled after send whose late
-    /// reply has not arrived yet, and streamed IgnoreReturn arguments still being sent. A call waiting for invocation
+    /// reply has not arrived yet, streamed IgnoreReturn arguments still being sent, and pipe opens with a streamed
+    /// argument the peer has not answered. A call waiting for invocation
     /// credit holds no ID. An ID is reusable only once it leaves this count. Takes the ID lock.
     /// </summary>
     int ReservedIdCount => 0;

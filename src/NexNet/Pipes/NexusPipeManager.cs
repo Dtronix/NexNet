@@ -32,6 +32,10 @@ internal class NexusPipeManager
     private readonly Lock _freedLock = new Lock();
     private Dictionary<NexusDuplexPipe, TaskCompletionSource>? _freedWaiters;
 
+    // Pipes opened by an invocation whose argument is streamed, by invocation ID, until the peer answers the open. It can
+    // refuse the argument instead (MessageAbort), also after the last chunk was sent, and then answers nothing else.
+    private readonly ConcurrentDictionary<ushort, NexusDuplexPipe> _streamedOpens = new();
+
     /// <summary>
     /// Pipes holding a receive window.
     /// </summary>
@@ -48,6 +52,7 @@ internal class NexusPipeManager
         // Managers are pooled. A registration that raced with CancelAll on the previous session can leave a stale
         // entry behind, which would collide with this session's first pipe of the same ID.
         _activePipes.Clear();
+        _streamedOpens.Clear();
         _openPipes = 0;
         _isCanceled = false;
         CompleteFreedWaiters();
@@ -284,8 +289,53 @@ internal class NexusPipeManager
     /// </summary>
     public void InvocationNotSent(NexusDuplexPipe pipe)
     {
+        StreamedOpenAnswered(pipe);
         pipe.MarkNotInvoked();
         FreeIfClosed(pipe);
+    }
+
+    /// <summary>
+    /// Call before streaming the argument of an invocation that opens <paramref name="pipe"/>, and
+    /// <see cref="StreamedOpenSent"/> after it. The invocation ID, taken with <c>GetNextId(true)</c>, is released once the
+    /// argument was sent and the peer answered the open.
+    /// </summary>
+    public void TrackStreamedOpen(ushort invocationId, NexusDuplexPipe pipe)
+    {
+        pipe.StreamedInvocationId = invocationId;
+        Volatile.Write(ref pipe.StreamedOpenHolds, 2);
+        _streamedOpens[invocationId] = pipe;
+    }
+
+    /// <summary>
+    /// The argument was sent, or sending it stopped.
+    /// </summary>
+    public void StreamedOpenSent(NexusDuplexPipe pipe)
+    {
+        if (Interlocked.Decrement(ref pipe.StreamedOpenHolds) == 0)
+            _session.SessionInvocationStateManager.ReleaseId(pipe.StreamedInvocationId);
+    }
+
+    /// <summary>
+    /// The open has its answer (Ready, Refused, a refused argument) or will get none because it was not sent.
+    /// </summary>
+    private void StreamedOpenAnswered(NexusDuplexPipe pipe)
+    {
+        if (_streamedOpens.TryRemove(new KeyValuePair<ushort, NexusDuplexPipe>(pipe.StreamedInvocationId, pipe))
+            && Interlocked.Decrement(ref pipe.StreamedOpenHolds) == 0)
+            _session.SessionInvocationStateManager.ReleaseId(pipe.StreamedInvocationId);
+    }
+
+    /// <summary>
+    /// The peer refused the streamed argument of an invocation. If that was to open a pipe, the pipe is refused too.
+    /// </summary>
+    public void RefuseStreamedOpen(ushort invocationId)
+    {
+        if (_isCanceled || !_streamedOpens.TryGetValue(invocationId, out var pipe))
+            return;
+
+        StreamedOpenAnswered(pipe);
+        pipe.OnRemoteState(State.Refused, 0);
+        TryFree(pipe);
     }
 
     /// <summary>
@@ -496,6 +546,9 @@ internal class NexusPipeManager
         // A refusal carries the opener's partial ID, so it is found here too.
         if (_activePipes.TryGetValue(id, out var pipe))
         {
+            if ((state & State.Refused) != 0)
+                StreamedOpenAnswered(pipe);
+
             var result = pipe.OnRemoteState(state, window);
             TryFree(pipe);
             return result;
@@ -528,6 +581,7 @@ internal class NexusPipeManager
                         return DisconnectReason.ProtocolError;
                     }
 
+                    StreamedOpenAnswered(pipe);
                     return pipe.OnRemoteState(state, window);
                 }
                 case State.Complete:
@@ -553,6 +607,7 @@ internal class NexusPipeManager
         }
 
         _activePipes.Clear();
+        _streamedOpens.Clear();
 
         // The session ended: nothing is freed one by one any more, so release everyone waiting for a pipe.
         CompleteFreedWaiters();

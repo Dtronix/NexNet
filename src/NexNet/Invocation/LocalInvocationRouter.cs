@@ -142,15 +142,15 @@ internal sealed class LocalInvocationRouter : IInvocationRouter
     /// An argument larger than one frame is streamed under its invocation ID, so it is sent as a copy of the message
     /// with an ID the session tracks until the stream is sent. Otherwise the shared message is sent unchanged.
     /// </remarks>
-    private static async ValueTask Send<TMessage>(INexusSession session, TMessage message, TimeSpan creditTimeout)
+    /// <returns>False if the invocation was not sent: no credit came in time, or the send failed.</returns>
+    private static async ValueTask<bool> Send<TMessage>(INexusSession session, TMessage message, TimeSpan creditTimeout)
         where TMessage : IInvocationMessage, IMessageBase
     {
         try
         {
             if (message.Arguments.Length <= IInvocationMessage.MaxArgumentSize)
             {
-                await session.SendInvocation(message, creditTimeout: creditTimeout).ConfigureAwait(false);
-                return;
+                return await session.SendInvocation(message, creditTimeout: creditTimeout).ConfigureAwait(false);
             }
 
             using var copy = session.PoolManager.Rent<InvocationMessage>();
@@ -158,18 +158,30 @@ internal sealed class LocalInvocationRouter : IInvocationRouter
             copy.Flags = message.Flags;
             copy.Arguments = message.Arguments;
             copy.InvocationId = session.SessionInvocationStateManager.GetNextId(true);
+
+            // Only the session that rented the pipe can have it refused.
+            var pipe = (message as InvocationMessage)?.OpenedPipe;
+            if (pipe != null && pipe.Session != session)
+                pipe = null;
+
+            if (pipe != null)
+                session.PipeManager.TrackStreamedOpen(copy.InvocationId, pipe);
             try
             {
-                await session.SendInvocation(copy, creditTimeout: creditTimeout).ConfigureAwait(false);
+                return await session.SendInvocation(copy, creditTimeout: creditTimeout).ConfigureAwait(false);
             }
             finally
             {
-                session.SessionInvocationStateManager.ReleaseId(copy.InvocationId);
+                if (pipe != null)
+                    session.PipeManager.StreamedOpenSent(pipe);
+                else
+                    session.SessionInvocationStateManager.ReleaseId(copy.InvocationId);
             }
         }
         catch
         {
-            // Fire-and-forget: ignore send failures
+            // Fire-and-forget: a failed send only counts as not sent.
+            return false;
         }
     }
 
@@ -204,9 +216,12 @@ internal sealed class LocalInvocationRouter : IInvocationRouter
 
         try
         {
-            if (session.TryWriteInvocation(message) == InvocationWriteResult.Busy)
-                await Send(session, message, TimeSpan.FromMilliseconds(session.Config.ProgressTimeout)).ConfigureAwait(false);
-            return true;
+            return session.TryWriteInvocation(message) switch
+            {
+                InvocationWriteResult.Written => true,
+                InvocationWriteResult.Busy => await Send(session, message, TimeSpan.FromMilliseconds(session.Config.ProgressTimeout)).ConfigureAwait(false),
+                _ => false
+            };
         }
         catch
         {

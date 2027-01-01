@@ -153,4 +153,73 @@ internal class NexusPipeManagerTests
 
         await Assert.That(manager.OpenPipes).IsEqualTo(0);
     }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task RefusedStreamedArgument_RefusesThePipe(bool afterTheLastChunk)
+    {
+        var (manager, session, pipe) = RentOnClient();
+        var ids = ((MockSessionInvocationStateManager)session.SessionInvocationStateManager).ReleasedIds;
+        pipe.MarkInvoked();
+        manager.TrackStreamedOpen(7, pipe);
+
+        if (afterTheLastChunk)
+            manager.StreamedOpenSent(pipe);
+        await Assert.That(ids).IsEmpty().Because("the peer can still refuse the argument");
+        manager.RefuseStreamedOpen(7);
+        if (!afterTheLastChunk)
+        {
+            await Assert.That(ids).IsEmpty().Because("the stream still uses the ID");
+            manager.StreamedOpenSent(pipe);
+        }
+
+        await Assert.That(ids).IsEquivalentTo(new ushort[] { 7 });
+        await Assert.ThrowsExactlyAsync<NexusBusyException>(async () => await pipe.ReadyTask);
+        await pipe.DisposeAsync();
+        await Assert.That(manager.OpenPipes).IsEqualTo(0);
+        await Assert.That(session.Budget.Reserved).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task RefusedStreamedArgument_FreesAPipeDisposedBefore()
+    {
+        var (manager, _, pipe) = RentOnClient();
+        pipe.MarkInvoked();
+        manager.TrackStreamedOpen(7, pipe);
+        manager.StreamedOpenSent(pipe);
+        await pipe.DisposeAsync();
+        await Assert.That(manager.OpenPipes).IsEqualTo(1);
+
+        manager.RefuseStreamedOpen(7);
+
+        await Assert.That(manager.OpenPipes).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("ready")]
+    [Arguments("refused")]
+    [Arguments("not sent")]
+    public async Task AnsweredStreamedOpen_ReleasesItsIdOnce(string answer)
+    {
+        var (manager, session, pipe) = RentOnClient();
+        pipe.MarkInvoked();
+        manager.TrackStreamedOpen(7, pipe);
+        manager.StreamedOpenSent(pipe);
+
+        if (answer == "ready")
+            manager.UpdateState(FullId, NexusDuplexPipe.State.Ready, 1024);
+        else if (answer == "refused")
+            manager.UpdateState(PartialId, NexusDuplexPipe.State.Refused);
+        else
+            manager.InvocationNotSent(pipe);
+
+        // The ID may belong to another invocation now.
+        manager.RefuseStreamedOpen(7);
+
+        await Assert.That(((MockSessionInvocationStateManager)session.SessionInvocationStateManager).ReleasedIds)
+            .IsEquivalentTo(new ushort[] { 7 });
+        if (answer == "ready")
+            await Assert.That(pipe.ReadyTask.IsCompletedSuccessfully).IsTrue();
+    }
 }

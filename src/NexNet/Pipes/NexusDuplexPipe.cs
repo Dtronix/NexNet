@@ -74,6 +74,11 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
     private bool _invoked;
     private State _deferredClose;
 
+    // Initiating side, when the invocation's argument is streamed: its ID, and how many of "sent" and "answered" are
+    // outstanding. The ID is free after both (see NexusPipeManager.TrackStreamedOpen).
+    internal ushort StreamedInvocationId;
+    internal int StreamedOpenHolds;
+
     // Two-sided close (docs/internals/flow-control.md, section 4.6). The pipe is freed once this side sent its
     // Complete, received the peer's, and the application released it. Between sending and receiving it is Closing.
     private int _sentClose;
@@ -615,7 +620,10 @@ internal class NexusDuplexPipe : INexusDuplexPipe, IPipeStateManager, IDisposabl
     /// </summary>
     /// <param name="updatedState">The state to update to.</param>
     /// <param name="remove">True to remove the state, false to add the state.</param>
-    /// <returns>True if the state changed, false if it did not change.</returns>
+    /// <returns>
+    /// True if the state changed. False if it did not, or if one side of a pipe that is not open yet was completed: that
+    /// is deferred and sent once the pipe is ready, so there is nothing to notify now.
+    /// </returns>
     public bool UpdateState(State updatedState, bool remove = false)
     {
         // One side of a pipe completed before it is open: sent once it is.
