@@ -23,6 +23,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -330,6 +331,59 @@ class NexusClientReconnectTest {
             assertEquals(1, server.transports.size(), "The stopped loop opened no session.");
             assertFalse(controller.isReconnecting());
             assertEquals(ConnectionState.DISCONNECTED, states.get(states.size() - 1), "States: " + states);
+        } finally {
+            client.close();
+        }
+        TestClients.awaitIdle();
+    }
+
+    @Test
+    void aDisconnectAsAFailedAttemptReportsItsOutcomeEndsDisconnected() throws Exception {
+        // The attempt failed while the loop ran, and the user disconnects before the attempt has reported that. Before,
+        // the attempt set RECONNECTING after the end of the loop had set DISCONNECTED, and the client stayed there.
+        disconnectAtHoldPoint(true, (client, hook) -> client.afterAttemptDecided = hook);
+    }
+
+    @Test
+    void aDisconnectAsAnAttemptIsRegisteredEndsDisconnected() throws Exception {
+        // The same while the attempt starts: RECONNECTING was set after the attempt could already be canceled.
+        disconnectAtHoldPoint(false, (client, hook) -> client.afterAttemptRegistered = hook);
+    }
+
+    /** Loses the session and disconnects, once, from a hold point of the first reconnection attempt. */
+    private static void disconnectAtHoldPoint(boolean refuse,
+                                              BiConsumer<NexusClient<TestProxy>, Runnable> setHook) throws Exception {
+        TestClients.Server server = new TestClients.Server();
+        NexusClient<TestProxy> client = TestClients.client(config(), server);
+        try {
+            ReconnectController controller = client.reconnection();
+            assertNotNull(controller);
+            List<ConnectionState> states = connectAndRecord(client);
+            AtomicReference<CompletableFuture<Void>> disconnected = new AtomicReference<>();
+            AtomicReference<ConnectionState> stateAtDisconnect = new AtomicReference<>();
+            CountDownLatch held = new CountDownLatch(1);
+            AtomicBoolean once = new AtomicBoolean();
+            setHook.accept(client, () -> {
+                if (once.compareAndSet(false, true)) {
+                    disconnected.set(client.disconnect());
+                    stateAtDisconnect.set(client.state());
+                    held.countDown();
+                }
+            });
+
+            server.refuse = refuse;
+            server.disconnect(0, 30);
+            assertTrue(held.await(5, TimeUnit.SECONDS));
+            assertEquals(ConnectionState.DISCONNECTED, stateAtDisconnect.get());
+            disconnected.get().get(5, TimeUnit.SECONDS);
+            server.refuse = false;
+            Thread.sleep(200);
+            assertEquals(ConnectionState.DISCONNECTED, client.state());
+            assertNull(client.session());
+            assertFalse(controller.isReconnecting());
+            assertEquals(1, server.transports.size(), "The stopped loop opened no session.");
+            assertEquals(List.of(ConnectionState.DISCONNECTING, ConnectionState.DISCONNECTED,
+                ConnectionState.RECONNECTING, ConnectionState.DISCONNECTED), states);
         } finally {
             client.close();
         }
