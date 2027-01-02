@@ -86,6 +86,10 @@ public final class NexusClient<TProxy> implements AutoCloseable {
     volatile @Nullable Runnable afterSessionLost;
     /** Test hold point (K61): runs when the reconnection controller asks for an attempt, before it starts. */
     volatile @Nullable Runnable beforeReconnectAttempt;
+    /** Test hold point: runs on the starting thread once an attempt is registered, before its work is scheduled. */
+    volatile @Nullable Runnable afterAttemptRegistered;
+    /** Test hold point: runs once an attempt's outcome is decided, before its future completes. */
+    volatile @Nullable Runnable afterAttemptDecided;
 
     private final Object lock = new Object();
     private ConnectionState state = ConnectionState.DISCONNECTED;
@@ -315,6 +319,8 @@ public final class NexusClient<TProxy> implements AutoCloseable {
 
     private Attempt begin(boolean reconnecting, CancellationToken cancellationToken) {
         Attempt a = new Attempt(reconnecting);
+        ConnectionState next = reconnecting ? ConnectionState.RECONNECTING : ConnectionState.CONNECTING;
+        boolean changed;
         synchronized (lock) {
             if (closed) {
                 throw new IllegalStateException("The client is closed.");
@@ -331,8 +337,17 @@ public final class NexusClient<TProxy> implements AutoCloseable {
             }
             attempt = a;
             disconnected = a.disconnected;
+            // With the registration: set after it, the state could overwrite the DISCONNECTED of a disconnect() that
+            // canceled the attempt in between.
+            changed = changeState(next);
         }
-        setState(reconnecting ? ConnectionState.RECONNECTING : ConnectionState.CONNECTING);
+        if (changed) {
+            notifyState(next);
+        }
+        Runnable hook = afterAttemptRegistered;
+        if (hook != null) {
+            hook.run();
+        }
         CancellationToken token = cancellationToken == null ? CancellationToken.NONE : cancellationToken;
         Registration registration = token.register(() -> cancel(a));
         a.result.whenComplete((r, e) -> registration.close());
@@ -500,9 +515,10 @@ public final class NexusClient<TProxy> implements AutoCloseable {
             }
             return;
         }
-        boolean loopRunning = a.reconnecting && !a.userDisconnect && reconnectLoopRunning();
         ConnectionState next;
+        boolean changed;
         synchronized (lock) {
+            boolean loopRunning = a.reconnecting && !a.userDisconnect && reconnectLoopRunning();
             if (attempt == a) {
                 attempt = null;
             }
@@ -514,6 +530,12 @@ public final class NexusClient<TProxy> implements AutoCloseable {
             if (!result.isSuccess() && session == a.session) {
                 session = null;
             }
+            // Decided and set in one step. A loop stopped before it is seen here; one stopped after it sets Disconnected
+            // after this. Set later, Reconnecting could overwrite that Disconnected and stay, as no loop runs any more.
+            changed = changeState(next);
+        }
+        if (changed) {
+            notifyState(next);
         }
         if (!result.isSuccess()) {
             NexusSession s = a.session;
@@ -523,7 +545,10 @@ public final class NexusClient<TProxy> implements AutoCloseable {
             ClientNexusHooks.bind(nexus, null);
             NexusExecutors.execute(callbackExecutor, () -> a.disconnected.complete(null));
         }
-        setState(next);
+        Runnable hook = afterAttemptDecided;
+        if (hook != null) {
+            hook.run();
+        }
         a.result.complete(result);
     }
 
@@ -747,12 +772,28 @@ public final class NexusClient<TProxy> implements AutoCloseable {
     }
 
     private void setState(ConnectionState next) {
+        boolean changed;
         synchronized (lock) {
-            if (state == next) {
-                return;
-            }
-            state = next;
+            changed = changeState(next);
         }
+        if (changed) {
+            notifyState(next);
+        }
+    }
+
+    /**
+     * Changes the state; call under the lock. Returns whether it changed: {@link #notifyState} is then to be called
+     * after releasing the lock, as the executor may run the listeners on the calling thread.
+     */
+    private boolean changeState(ConnectionState next) {
+        if (state == next) {
+            return false;
+        }
+        state = next;
+        return true;
+    }
+
+    private void notifyState(ConnectionState next) {
         listenerExecutor.execute(() -> {
             for (StateListener listener : listeners) {
                 try {

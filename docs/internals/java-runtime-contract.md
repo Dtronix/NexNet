@@ -315,7 +315,9 @@ server `INexusList<T>` (protocol specification section 12):
   so an attempt the loop asked for as `disconnect()` ran is either canceled or refused). A `disconnect()` made while
   the client handles a lost session (for example from `onDisconnected`) marks that session, and a loop started for
   it is canceled from `beforeStart` (the controller then runs none of its steps, not even `onReconnecting`) or by
-  the `disconnect()` itself. The client ends `DISCONNECTED` and opens no session.
+  the `disconnect()` itself. The client ends `DISCONNECTED` and opens no session. An attempt decides and changes the
+  state in one step under the client's lock, when it starts and when it ends, so a late attempt does not set
+  `RECONNECTING` after the stopped loop set `DISCONNECTED` ([#429](https://github.com/Dtronix/NexNet/issues/429)).
 - **Clock and session options ([#279](https://github.com/Dtronix/NexNet/pull/279)).** `NexusClient.create(config, handshake, nexus, proxyFactory, connector,
   timers, sessionOptions)` is public. `timers` is the session clock and timer scheduler (`SessionTimers.system()`
   by default; a test passes a manual clock, as the JVM interop host does for `ClientSpec.fakeTime`), and
